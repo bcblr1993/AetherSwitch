@@ -121,11 +121,11 @@ final class Stage2UIAccessibilityAndL10nTests: XCTestCase {
         let enController = NativePanelController(state: state)
         let enRoot = enController.view
         let enTabs = try XCTUnwrap(descendants(enRoot).compactMap { $0 as? NSSegmentedControl }.first)
-        XCTAssertEqual(enTabs.label(forSegment: 0), "Overview")
-        XCTAssertEqual(enTabs.label(forSegment: 3), "Memory")
+        XCTAssertEqual(enTabs.label(forSegment: 0), "Home")
+        XCTAssertEqual(enTabs.label(forSegment: 3), "RAM")
         XCTAssertEqual(enTabs.label(forSegment: 4), "Disk")
-        XCTAssertEqual(enTabs.label(forSegment: 5), "Network")
-        XCTAssertEqual(enTabs.label(forSegment: 6), "Battery")
+        XCTAssertEqual(enTabs.label(forSegment: 5), "Net")
+        XCTAssertEqual(enTabs.label(forSegment: 6), "Batt")
 
         let enButtons = descendants(enRoot).compactMap { $0 as? NSButton }.map(\.title)
         XCTAssertTrue(enButtons.contains("Quit"), "Expected English Quit button: \(enButtons)")
@@ -328,9 +328,16 @@ final class Stage2UIAccessibilityAndL10nTests: XCTestCase {
         XCTAssertEqual(configured.last?.1, .oneHour)
         XCTAssertTrue(state.switches.isKeepAwakeActive)
 
-        // Toggle low-battery auto-release
+        // Toggle low-battery auto-release (defaults true -> false -> true)
+        XCTAssertTrue(state.keepAwakeAutoReleaseOnLowBattery)
         let lowBatteryItem = try XCTUnwrap(menu.items.first { $0.title == "低电量（≤ 20%）自动释放" })
         _ = lowBatteryItem.target?.perform(lowBatteryItem.action, with: lowBatteryItem)
+        XCTAssertFalse(state.keepAwakeAutoReleaseOnLowBattery)
+        XCTAssertEqual(configured.last?.2, false)
+
+        let secondMenu = try XCTUnwrap(keepAwakeCard.makeKeepAwakeOptionsMenu())
+        let secondLowBatteryItem = try XCTUnwrap(secondMenu.items.first { $0.title == "低电量（≤ 20%）自动释放" })
+        _ = secondLowBatteryItem.target?.perform(secondLowBatteryItem.action, with: secondLowBatteryItem)
         XCTAssertTrue(state.keepAwakeAutoReleaseOnLowBattery)
         XCTAssertEqual(configured.last?.2, true)
 

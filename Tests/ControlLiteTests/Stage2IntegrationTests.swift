@@ -175,6 +175,8 @@ final class Stage2IntegrationTests: XCTestCase {
         XCTAssertEqual(assertionControl.created.last?.timeout, 1800)
         XCTAssertEqual(state.keepAwakeStatus.duration, .minutes30)
         XCTAssertEqual(state.keepAwakeStatus.expiresAt, Date(timeIntervalSince1970: 1_700_001_800))
+        XCTAssertTrue(state.keepAwakeAutoReleaseOnLowBattery, "Low-battery protection defaults to ON in v2.0.0")
+        XCTAssertEqual(powerMonitor.startCount, 1)
 
         // Advance virtual clock by 5 minutes -> countdown shows 25:00 in zh-Hans and en
         clockLock.withLock { $0 = Date(timeIntervalSince1970: 1_700_000_300) }
@@ -184,15 +186,20 @@ final class Stage2IntegrationTests: XCTestCase {
         L10n.overrideLanguageForTesting = "en"
         XCTAssertEqual(keepAwakeCard.currentDescription, "Active · 25:00 left")
 
-        // 2. Enable low-battery auto-release via UI menu -> starts IOPS observer on SwitchManager
+        // 2. Toggle low-battery auto-release off then back on via UI menu -> updates SwitchManager
         L10n.overrideLanguageForTesting = "zh-Hans"
+        let offMenu = try XCTUnwrap(keepAwakeCard.makeKeepAwakeOptionsMenu())
+        let offItem = try XCTUnwrap(offMenu.items.first { $0.title == "低电量（≤ 20%）自动释放" })
+        _ = offItem.target?.perform(offItem.action, with: offItem)
+        XCTAssertFalse(state.keepAwakeAutoReleaseOnLowBattery)
+
         let updatedMenu = try XCTUnwrap(keepAwakeCard.makeKeepAwakeOptionsMenu())
         let lowBatteryItem = try XCTUnwrap(updatedMenu.items.first { $0.title == "低电量（≤ 20%）自动释放" })
         _ = lowBatteryItem.target?.perform(lowBatteryItem.action, with: lowBatteryItem)
 
         XCTAssertTrue(state.keepAwakeAutoReleaseOnLowBattery)
         XCTAssertTrue(state.keepAwakeStatus.lowBatteryAutoRelease)
-        XCTAssertEqual(powerMonitor.startCount, 1)
+        XCTAssertEqual(powerMonitor.startCount, 2)
 
         // 3. Emit low battery (18% on battery) -> SwitchManager releases assertion & notifies AppState -> UI displays hint
         powerMonitor.emit(PowerSourceState(isOnBattery: true, batteryPercentage: 18))

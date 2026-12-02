@@ -254,8 +254,13 @@ final class DetailRowsView: DashboardCardView {
             tableHeader(L10n.string("detail.section_title"), dividerY: 19.5)
             for (index, entry) in cachedEntries.enumerated() {
                 let y = CGFloat(index) * 22 + 25
-                text(entry.0, in: NSRect(x: 2, y: y, width: 130, height: 17), font: Palette.body, color: .secondaryLabelColor)
-                text(entry.1, in: NSRect(x: 134, y: y, width: bounds.width - 136, height: 17), font: Palette.valueSmall, alignment: .right)
+                let rawValueWidth = ceil((entry.1 as NSString).size(withAttributes: [.font: Palette.valueSmall]).width)
+                let minKeyWidth: CGFloat = min(104, bounds.width * 0.44)
+                let maxValueWidth = max(60, bounds.width - minKeyWidth - 8)
+                let valueWidth = min(maxValueWidth, max(72, rawValueWidth + 2))
+                let keyWidth = max(48, bounds.width - valueWidth - 8)
+                text(entry.0, in: NSRect(x: 2, y: y, width: keyWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
+                text(entry.1, in: NSRect(x: bounds.width - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, alignment: .right, minimumFontSize: 9.5)
             }
             let accessories = activeAccessories
             guard !accessories.isEmpty else { return }
@@ -287,14 +292,16 @@ final class DetailRowsView: DashboardCardView {
                         : .secondaryLabelColor
             symbol(item.category.symbolName, in: NSRect(x: 2, y: y + 1, width: 14, height: 14), size: 10.5, weight: .medium, tint: iconTint)
             let displayName = item.name.isEmpty ? item.category.localizedLabel : item.name
-            text(displayName, in: NSRect(x: 20, y: y, width: 130, height: 17), font: Palette.body, color: .secondaryLabelColor)
             let valueText = Self.formatAccessoryBatteryValue(percent: item.percent, isCharging: item.isCharging)
+            let valueWidth = min(max(44, ceil((valueText as NSString).size(withAttributes: [.font: Palette.valueSmall]).width) + 2), bounds.width * 0.52)
+            let nameWidth = max(48, bounds.width - 22 - valueWidth - 6)
+            text(displayName, in: NSRect(x: 20, y: y, width: nameWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
             let valueColor: NSColor = item.isCharging
                 ? Palette.levelLow
                 : item.percent <= 20
                     ? Palette.levelCritical
                     : .labelColor
-            text(valueText, in: NSRect(x: 152, y: y, width: bounds.width - 154, height: 17), font: Palette.valueSmall, color: valueColor, alignment: .right)
+            text(valueText, in: NSRect(x: bounds.width - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, color: valueColor, alignment: .right, minimumFontSize: 9.5)
         }
     }
 }

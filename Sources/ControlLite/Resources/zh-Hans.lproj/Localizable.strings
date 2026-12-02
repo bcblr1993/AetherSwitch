@@ -1,12 +1,16 @@
 /* Simplified Chinese (zh-Hans) Localizable.strings for AetherSwitch */
 
 "tab.overview" = "概览";
+"tab.overview.short" = "概览";
 "tab.cpu" = "CPU";
 "tab.gpu" = "GPU";
 "tab.ram" = "内存";
+"tab.ram.short" = "内存";
 "tab.disk" = "磁盘";
 "tab.network" = "网络";
+"tab.network.short" = "网络";
 "tab.battery" = "电池";
+"tab.battery.short" = "电池";
 
 "header.settings_hint" = "菜单栏外观设置";
 "header.refresh_hint" = "刷新硬件状态";
@@ -96,8 +100,10 @@
 "card.gpu" = "GPU";
 "card.ram" = "内存";
 "card.disk" = "磁盘";
-"card.cpu_detail_temp_format" = "%.0f°C · 用户 %.0f%% · 系统 %.0f%%";
-"card.cpu_detail_format" = "用户 %.0f%% · 系统 %.0f%%";
+"card.cpu_detail_temp_format" = "%.0f°C · %.0f%%/%.0f%%";
+"card.cpu_detail_format" = "用 %.0f%% · 系 %.0f%%";
+"card.cpu_detail_a11y_temp_format" = "%.0f°C · 用户 %.0f%% · 系统 %.0f%%";
+"card.cpu_detail_a11y_format" = "用户 %.0f%% · 系统 %.0f%%";
 "card.gpu_cores_format" = "%d 核心";
 "card.no_reading" = "暂无可用读数";
 "card.unavailable" = "不可用";

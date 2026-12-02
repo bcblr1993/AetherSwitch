@@ -216,7 +216,7 @@ public final class AppState: ObservableObject {
     var sampleOverride: (@Sendable (Bool, String, Bool, Set<MenuBarMetric>) -> (SystemMetrics, SwitchStates?))?
     private var timer: Timer?
     private var wakeSubscription: AnyCancellable?
-    private let monitor = SystemMonitor.shared
+    private let monitor: SystemMonitor
     private let switchMgr: SwitchManager
 
     var currentTimerIntervalForTesting: TimeInterval? { timer?.timeInterval }
@@ -236,6 +236,7 @@ public final class AppState: ObservableObject {
         defaults: UserDefaults = .standard,
         startMonitoring: Bool = true,
         switchManager: SwitchManager = .shared,
+        systemMonitor: SystemMonitor = .shared,
         powerStateProvider: (@Sendable () -> Bool)? = nil,
         thermalStateProvider: (@Sendable () -> ProcessInfo.ThermalState)? = nil,
         powerNotificationCenter: NotificationCenter = .default
@@ -243,6 +244,7 @@ public final class AppState: ObservableObject {
         self.defaults = defaults
         self.monitoringEnabled = startMonitoring
         self.switchMgr = switchManager
+        self.monitor = systemMonitor
         let conditionsProvider: @Sendable () -> AdaptiveSamplingConditions
         if powerStateProvider != nil || thermalStateProvider != nil {
             let readLowPower = powerStateProvider ?? { ProcessInfo.processInfo.isLowPowerModeEnabled }
@@ -271,7 +273,7 @@ public final class AppState: ObservableObject {
         let savedInterval = defaults.double(forKey: "backgroundSamplingInterval")
         self.backgroundInterval = [1.0, 2.0, 5.0, 10.0].contains(savedInterval) ? savedInterval : 5.0
         self.keepAwakeDuration = KeepAwakePreset(rawValue: defaults.integer(forKey: KeepAwakePreset.defaultsKey)) ?? .indefinite
-        self.keepAwakeAutoReleaseOnLowBattery = defaults.bool(forKey: KeepAwakePreset.autoReleaseDefaultsKey)
+        self.keepAwakeAutoReleaseOnLowBattery = (defaults.object(forKey: KeepAwakePreset.autoReleaseDefaultsKey) as? Bool) ?? true
         self.followExternalDisplays = (defaults.object(forKey: BrightnessManager.followExternalDisplaysKey) as? Bool) ?? true
         self.isInitializing = false
 
@@ -315,8 +317,11 @@ public final class AppState: ObservableObject {
             wakeSubscription = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
                 .sink { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        self?.monitor.resetSamplingBaselines()
-                        self?.refreshFull()
+                        guard let self else { return }
+                        self.monitor.resetSamplingBaselines()
+                        self.keepAwakeStatus = self.switchMgr.getKeepAwakeStatus()
+                        self.switches = self.switchMgr.getCurrentStates()
+                        self.refreshFull()
                     }
                 }
         }
@@ -437,15 +442,17 @@ public final class AppState: ObservableObject {
         let override = sampleOverride
         let priority = Self.samplingPriority(isPopoverOpen: isFull)
         let switchManager = switchMgr
+        let systemMonitor = monitor
+        let trackTimedKeepAwake = keepAwakeStatus.isActive && keepAwakeStatus.expiresAt != nil
         Task.detached(priority: priority) { [weak self] in
             let (sampledMetrics, sampledSwitches, sampledKeepAwakeStatus): (SystemMetrics, SwitchStates?, KeepAwakeStatus?) = autoreleasepool {
                 if let override {
                     let (m, s) = override(isFull, tab, isFull, visible)
                     return (m, s, nil)
                 }
-                let m = SystemMonitor.shared.sample(fullMetrics: isFull, activeTab: tab, includeProcesses: isFull, visibleMetrics: visible)
+                let m = systemMonitor.sample(fullMetrics: isFull, activeTab: tab, includeProcesses: isFull, visibleMetrics: visible)
                 let s = (isFull && tab == "overview") ? switchManager.getCurrentStates() : nil
-                let k = (isFull && tab == "overview") ? switchManager.getKeepAwakeStatus() : nil
+                let k = ((isFull && tab == "overview") || trackTimedKeepAwake) ? switchManager.getKeepAwakeStatus() : nil
                 return (m, s, k)
             }
             if didSwitchTab {
@@ -525,7 +532,12 @@ public final class AppState: ObservableObject {
 
     public func setKeepAwakeAutoReleaseOnLowBattery(_ enabled: Bool) {
         keepAwakeAutoReleaseOnLowBattery = enabled
-        guard switches.isKeepAwakeActive else { return }
+        guard switches.isKeepAwakeActive else {
+            if onKeepAwakeConfigure == nil {
+                switchMgr.updateKeepAwakeLowBatteryGuard(enabled)
+            }
+            return
+        }
         switchError = nil
         switchRevision &+= 1
         if let onKeepAwakeConfigure {
@@ -533,23 +545,21 @@ public final class AppState: ObservableObject {
             self.switches.isKeepAwakeActive = active
             if !active { switchError = L10n.string("error.keep_awake_toggle") }
         } else {
-            let active = switchMgr.setKeepAwake(
-                true,
-                duration: keepAwakeDuration.coreDuration,
-                lowBatteryAutoRelease: enabled
-            )
-            self.keepAwakeStatus = switchMgr.getKeepAwakeStatus()
-            self.switches.isKeepAwakeActive = active
-            if !active { switchError = L10n.string("error.keep_awake_toggle") }
+            switchMgr.updateKeepAwakeLowBatteryGuard(enabled)
+            let updatedStatus = switchMgr.getKeepAwakeStatus()
+            self.keepAwakeStatus = updatedStatus
+            self.switches.isKeepAwakeActive = updatedStatus.isActive
         }
     }
 
     public func toggleHideDesktop() {
-        toggleFinder(index: 1, keyPath: \.isDesktopHidden) { SwitchManager.shared.toggleHideDesktop() }
+        let manager = switchMgr
+        toggleFinder(index: 1, keyPath: \.isDesktopHidden) { manager.toggleHideDesktop() }
     }
 
     public func toggleHiddenFiles() {
-        toggleFinder(index: 2, keyPath: \.isHiddenFilesVisible) { SwitchManager.shared.toggleHiddenFiles() }
+        let manager = switchMgr
+        toggleFinder(index: 2, keyPath: \.isHiddenFilesVisible) { manager.toggleHiddenFiles() }
     }
 
     func toggleFinder(index: Int, keyPath: WritableKeyPath<SwitchStates, Bool>, operation: @escaping @Sendable () -> Bool) {
@@ -569,13 +579,14 @@ public final class AppState: ObservableObject {
 
     public func toggleDarkMode() {
         guard !pendingSwitches.contains(3) else { return }
-        let expected = !switchMgr.getCurrentStates().isDarkModeActive
+        let manager = switchMgr
+        let expected = !manager.getCurrentStates().isDarkModeActive
         pendingSwitches.insert(3)
         switchError = nil
         switchRevision &+= 1
         Task {
             let isDark = await Task.detached(priority: .userInitiated) {
-                SwitchManager.shared.toggleDarkMode()
+                manager.toggleDarkMode()
             }.value
             self.switches.isDarkModeActive = isDark
             switchRevision &+= 1

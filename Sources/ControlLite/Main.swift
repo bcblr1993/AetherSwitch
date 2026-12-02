@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 1. 设置为附属模式（隐藏 Dock 栏图标，纯净菜单栏驻留）
         NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = Self.buildMinimalMainMenu()
 
         // 在线更新交给 Sparkle：每日静默检查，发现新版本只在面板和菜单里提示。
         UpdateManager.shared.start()
@@ -435,22 +436,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let frame = NSRect(x: 0, y: 0, width: width, height: button.bounds.height)
             if display.frame != frame { display.frame = frame }
         case .compact:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = "◈ \(m.ramPercent)%  ↓ \(m.menuBarDownloadFormatted)"
             if button.title != title { button.title = title }
         case .iconOnly:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             if !button.title.isEmpty { button.title = "" }
         case .iconAndSpeed:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = "↓ \(m.menuBarDownloadFormatted)  ↑ \(m.menuBarUploadFormatted)"
             if button.title != title { button.title = title }
         case .iconAndRAM:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = "\(m.ramPercent)%"
             if button.title != title { button.title = title }
         case .iconAndTemperature:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = m.cpuTemperature.map { String(format: "%.0f°C", $0) } ?? "—"
             if button.title != title { button.title = title }
         }
@@ -464,11 +465,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         if styleChanged {
-            button.imagePosition = .imageLeading
+            button.imagePosition = style == .iconOnly ? .imageOnly : .imageLeading
             button.toolTip = L10n.string("menubar.tooltip")
             appliedMenuBarStyle = style
         }
         ensureStatusBarWindowInteractable()
+    }
+
+    private func releaseMenuBarStatusView() {
+        guard let existing = menuBarStatusView else { return }
+        existing.releaseRasterCache()
+        existing.removeFromSuperview()
+        menuBarStatusView = nil
+    }
+
+    static func buildMinimalMainMenu() -> NSMenu {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: L10n.string("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        return mainMenu
     }
 
     // MARK: - 交互事件
@@ -622,6 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let manager = LoginItemManager.shared
         manager.setEnabled(manager.snapshot.status == .disabled)
         if let error = manager.snapshot.error {
+            NSApp.activate()
             let alert = NSAlert()
             alert.messageText = L10n.string("alert.login_item_failed")
             alert.informativeText = error

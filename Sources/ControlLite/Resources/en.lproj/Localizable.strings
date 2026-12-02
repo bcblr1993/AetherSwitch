@@ -1,12 +1,16 @@
 /* English (en) Localizable.strings for AetherSwitch */
 
 "tab.overview" = "Overview";
+"tab.overview.short" = "Home";
 "tab.cpu" = "CPU";
 "tab.gpu" = "GPU";
 "tab.ram" = "Memory";
+"tab.ram.short" = "RAM";
 "tab.disk" = "Disk";
 "tab.network" = "Network";
+"tab.network.short" = "Net";
 "tab.battery" = "Battery";
+"tab.battery.short" = "Batt";
 
 "header.settings_hint" = "Menu Bar Appearance Settings";
 "header.refresh_hint" = "Refresh Hardware Status";
@@ -96,8 +100,10 @@
 "card.gpu" = "GPU";
 "card.ram" = "Memory";
 "card.disk" = "Disk";
-"card.cpu_detail_temp_format" = "%.0f°C · User %.0f%% · Sys %.0f%%";
-"card.cpu_detail_format" = "User %.0f%% · Sys %.0f%%";
+"card.cpu_detail_temp_format" = "%.0f°C · %.0f%%/%.0f%%";
+"card.cpu_detail_format" = "Usr %.0f%% · Sys %.0f%%";
+"card.cpu_detail_a11y_temp_format" = "%.0f°C · User %.0f%% · Sys %.0f%%";
+"card.cpu_detail_a11y_format" = "User %.0f%% · Sys %.0f%%";
 "card.gpu_cores_format" = "%d Cores";
 "card.no_reading" = "No readings available";
 "card.unavailable" = "Unavailable";

@@ -193,12 +193,16 @@ public enum L10n {
         [
         // Tabs
         "tab.overview": "概览",
+        "tab.overview.short": "概览",
         "tab.cpu": "CPU",
         "tab.gpu": "GPU",
         "tab.ram": "内存",
+        "tab.ram.short": "内存",
         "tab.disk": "磁盘",
         "tab.network": "网络",
+        "tab.network.short": "网络",
         "tab.battery": "电池",
+        "tab.battery.short": "电池",
 
         // Header
         "header.settings_hint": "菜单栏外观设置",
@@ -293,8 +297,10 @@ public enum L10n {
         "card.gpu": "GPU",
         "card.ram": "内存",
         "card.disk": "磁盘",
-        "card.cpu_detail_temp_format": "%.0f°C · 用户 %.0f%% · 系统 %.0f%%",
-        "card.cpu_detail_format": "用户 %.0f%% · 系统 %.0f%%",
+        "card.cpu_detail_temp_format": "%.0f°C · %.0f%%/%.0f%%",
+        "card.cpu_detail_format": "用 %.0f%% · 系 %.0f%%",
+        "card.cpu_detail_a11y_temp_format": "%.0f°C · 用户 %.0f%% · 系统 %.0f%%",
+        "card.cpu_detail_a11y_format": "用户 %.0f%% · 系统 %.0f%%",
         "card.gpu_cores_format": "%d 核心",
         "card.no_reading": "暂无可用读数",
         "card.unavailable": "不可用",
@@ -588,12 +594,16 @@ public enum L10n {
         [
         // Tabs
         "tab.overview": "Overview",
+        "tab.overview.short": "Home",
         "tab.cpu": "CPU",
         "tab.gpu": "GPU",
         "tab.ram": "Memory",
+        "tab.ram.short": "RAM",
         "tab.disk": "Disk",
         "tab.network": "Network",
+        "tab.network.short": "Net",
         "tab.battery": "Battery",
+        "tab.battery.short": "Batt",
 
         // Header
         "header.settings_hint": "Menu Bar Appearance Settings",
@@ -688,8 +698,10 @@ public enum L10n {
         "card.gpu": "GPU",
         "card.ram": "Memory",
         "card.disk": "Disk",
-        "card.cpu_detail_temp_format": "%.0f°C · User %.0f%% · Sys %.0f%%",
-        "card.cpu_detail_format": "User %.0f%% · Sys %.0f%%",
+        "card.cpu_detail_temp_format": "%.0f°C · %.0f%%/%.0f%%",
+        "card.cpu_detail_format": "Usr %.0f%% · Sys %.0f%%",
+        "card.cpu_detail_a11y_temp_format": "%.0f°C · User %.0f%% · Sys %.0f%%",
+        "card.cpu_detail_a11y_format": "User %.0f%% · Sys %.0f%%",
         "card.gpu_cores_format": "%d Cores",
         "card.no_reading": "No readings available",
         "card.unavailable": "Unavailable",

@@ -59,17 +59,20 @@ final class DashboardMetricView: DashboardCardView {
         }
     }
 
-    /// 绘制与 VoiceOver 朗读共用，保证屏幕上看到的和读出来的一致。
-    private var reading: (percent: Double, unavailable: Bool, detail: String) {
+    /// 绘制用紧凑明细（确保 253pt 经典滚动条网格不截断）；VoiceOver 完整描述见 `accessibilityDetail`。
+    private var reading: (percent: Double, unavailable: Bool, detail: String, accessibilityDetail: String) {
         let unavailable = kind == 1 && !metrics.gpuAvailable
         let percent = [metrics.cpuUsage, metrics.gpuUsage, Double(metrics.ramPercent), Double(metrics.diskPercent)][kind]
         let detail: String
+        let a11yDetail: String
         switch kind {
         case 0:
             if let temp = metrics.cpuTemperature {
                 detail = L10n.format("card.cpu_detail_temp_format", temp, metrics.cpuUserUsage, metrics.cpuSystemUsage)
+                a11yDetail = L10n.format("card.cpu_detail_a11y_temp_format", temp, metrics.cpuUserUsage, metrics.cpuSystemUsage)
             } else {
                 detail = L10n.format("card.cpu_detail_format", metrics.cpuUserUsage, metrics.cpuSystemUsage)
+                a11yDetail = L10n.format("card.cpu_detail_a11y_format", metrics.cpuUserUsage, metrics.cpuSystemUsage)
             }
         case 1:
             let base = unavailable
@@ -80,12 +83,21 @@ final class DashboardMetricView: DashboardCardView {
             } else {
                 detail = base
             }
+            a11yDetail = detail
         case 2:
             detail = String(format: "%.1f / %.0f GB", metrics.ramUsedGB, metrics.ramTotalGB)
+            a11yDetail = detail
         default:
             detail = String(format: "%.0f / %.0f GB", metrics.diskUsedGB, metrics.diskTotalGB)
+            a11yDetail = detail
         }
-        return (percent, unavailable, detail)
+        return (percent, unavailable, detail, a11yDetail)
+    }
+
+    func fitsDetailWithoutTruncation(tileWidth: CGFloat, minimumFontSize: CGFloat = 9.0) -> Bool {
+        let available = max(0, tileWidth - 20)
+        let font = NSFont.systemFont(ofSize: minimumFontSize)
+        return ceil((reading.detail as NSString).size(withAttributes: [.font: font]).width) <= available
     }
 
     override func isAccessibilityElement() -> Bool { true }
@@ -94,8 +106,8 @@ final class DashboardMetricView: DashboardCardView {
     override func accessibilityValue() -> Any? {
         let r = reading
         return r.unavailable
-            ? L10n.format("card.unavailable_value_format", r.detail)
-            : L10n.format("card.percent_value_format", Int(r.percent.rounded()), r.detail)
+            ? L10n.format("card.unavailable_value_format", r.accessibilityDetail)
+            : L10n.format("card.percent_value_format", Int(r.percent.rounded()), r.accessibilityDetail)
     }
     override func accessibilityPerformPress() -> Bool {
         guard let onSelect else { return false }
@@ -106,14 +118,14 @@ final class DashboardMetricView: DashboardCardView {
     override func draw(_ dirtyRect: NSRect) {
         autoreleasepool {
             super.draw(dirtyRect)
-            let (percent, unavailable, detail) = reading
+            let (percent, unavailable, detail, _) = reading
             let tint = unavailable ? Palette.unavailable : Palette.tint(for: percent)
             let width = bounds.width
             symbol(Self.symbols[kind], in: NSRect(x: 10, y: 10, width: 18, height: 18), size: 12, tint: tint)
             text(L10n.string(Self.titleKeys[kind]), in: NSRect(x: 31, y: 12, width: width - 80, height: 16), font: Palette.captionStrong, color: .secondaryLabelColor)
             text(unavailable ? "—" : "\(Int(percent.rounded()))%", in: NSRect(x: width - 62, y: 8, width: 50, height: 20), font: Palette.value, color: unavailable ? .secondaryLabelColor : tint, alignment: .right)
             capsuleBar(percent: unavailable ? 0 : percent, in: NSRect(x: 12, y: 35, width: width - 24, height: 5), tint: tint)
-            text(detail, in: NSRect(x: 12, y: 47, width: width - 24, height: 15), font: Palette.caption, color: .secondaryLabelColor)
+            text(detail, in: NSRect(x: 10, y: 47, width: width - 20, height: 15), font: Palette.caption, color: .secondaryLabelColor, minimumFontSize: 9.0)
         }
     }
 }
@@ -194,6 +206,34 @@ struct SystemStatusStripSummary: Equatable {
 final class DashboardSystemStripView: DashboardCardView {
     private static let stripFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
     private var summary: SystemStatusStripSummary
+    private var heightConstraint: NSLayoutConstraint?
+    var onPreferredHeightChange: (() -> Void)?
+
+    static func wrappedLines(for summary: SystemStatusStripSummary, availableWidth: CGFloat) -> [String] {
+        let items = summary.items
+        guard !items.isEmpty else { return [] }
+        guard availableWidth > 20 else { return [summary.displayLine] }
+        func measure(_ s: String) -> CGFloat {
+            ceil((s as NSString).size(withAttributes: [.font: stripFont]).width)
+        }
+        if measure(summary.displayLine) <= availableWidth {
+            return [summary.displayLine]
+        }
+        var lines: [String] = []
+        var currentLine = items[0]
+        for item in items.dropFirst() {
+            let candidate = "\(currentLine) · \(item)"
+            if measure(candidate) <= availableWidth {
+                currentLine = candidate
+            } else {
+                lines.append(currentLine)
+                currentLine = item
+            }
+        }
+        lines.append(currentLine)
+        return lines
+    }
+
     var isPowerSavingSamplingActive: Bool {
         didSet {
             guard oldValue != isPowerSavingSamplingActive else { return }
@@ -203,6 +243,7 @@ final class DashboardSystemStripView: DashboardCardView {
             )
             guard next != summary else { return }
             summary = next
+            updatePreferredHeightIfNeeded()
             needsDisplay = true
         }
     }
@@ -214,6 +255,7 @@ final class DashboardSystemStripView: DashboardCardView {
             )
             guard next != summary else { return }
             summary = next
+            updatePreferredHeightIfNeeded()
             needsDisplay = true
         }
     }
@@ -235,6 +277,29 @@ final class DashboardSystemStripView: DashboardCardView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func attachHeightConstraint(_ constraint: NSLayoutConstraint) {
+        heightConstraint = constraint
+        updatePreferredHeightIfNeeded(notify: false)
+    }
+
+    override func layout() {
+        super.layout()
+        updatePreferredHeightIfNeeded(notify: false)
+    }
+
+    private func updatePreferredHeightIfNeeded(notify: Bool = true) {
+        guard let heightConstraint else { return }
+        let widthForMeasure = bounds.width > 40 ? bounds.width - 30 : 223
+        let lineCount = Self.wrappedLines(for: summary, availableWidth: widthForMeasure).count
+        let targetHeight = CGFloat(max(1, min(3, lineCount)) > 1 ? (lineCount >= 3 ? 48 : 38) : 28)
+        if abs(heightConstraint.constant - targetHeight) > 0.5 {
+            heightConstraint.constant = targetHeight
+            if notify {
+                onPreferredHeightChange?()
+            }
+        }
+    }
 
     override var acceptsFirstResponder: Bool { onSelect != nil }
 
@@ -268,15 +333,33 @@ final class DashboardSystemStripView: DashboardCardView {
     override func draw(_ dirtyRect: NSRect) {
         autoreleasepool {
             super.draw(dirtyRect)
+            let available = max(1, bounds.width - 30)
+            let lines = Self.wrappedLines(for: summary, availableWidth: available)
             let dotColor = Palette.color(for: summary.thermalDotLevel)
             dotColor.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 10, y: (bounds.height - 6) / 2, width: 6, height: 6)).fill()
-            text(
-                summary.displayLine,
-                in: NSRect(x: 22, y: (bounds.height - 14) / 2, width: bounds.width - 30, height: 14),
-                font: Self.stripFont,
-                color: .secondaryLabelColor
-            )
+            if lines.count <= 1 {
+                NSBezierPath(ovalIn: NSRect(x: 10, y: (bounds.height - 6) / 2, width: 6, height: 6)).fill()
+                text(
+                    summary.displayLine,
+                    in: NSRect(x: 22, y: (bounds.height - 14) / 2, width: available, height: 14),
+                    font: Self.stripFont,
+                    color: .secondaryLabelColor
+                )
+            } else {
+                let lineHeight: CGFloat = 13
+                let totalTextHeight = CGFloat(lines.count) * lineHeight
+                let topY = max(4, (bounds.height - totalTextHeight) / 2)
+                NSBezierPath(ovalIn: NSRect(x: 10, y: topY + 3.5, width: 6, height: 6)).fill()
+                for (index, line) in lines.enumerated() {
+                    text(
+                        line,
+                        in: NSRect(x: 22, y: topY + CGFloat(index) * lineHeight, width: available, height: lineHeight),
+                        font: Self.stripFont,
+                        color: .secondaryLabelColor,
+                        minimumFontSize: 8.5
+                    )
+                }
+            }
         }
     }
 }
@@ -549,7 +632,7 @@ final class DashboardSwitchView: DashboardCardView {
             button.translatesAutoresizingMaskIntoConstraints = false
             addSubview(button)
             NSLayoutConstraint.activate([
-                button.trailingAnchor.constraint(equalTo: control.leadingAnchor, constant: -4),
+                button.trailingAnchor.constraint(equalTo: control.leadingAnchor, constant: -2),
                 button.centerYAnchor.constraint(equalTo: centerYAnchor),
                 button.widthAnchor.constraint(equalToConstant: 20),
                 button.heightAnchor.constraint(equalToConstant: 20)
@@ -642,6 +725,26 @@ final class DashboardSwitchView: DashboardCardView {
         onToggleCard?()
         return true
     }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard index == 0 else { return nil }
+        var actions = KeepAwakePreset.allCases.map { preset in
+            NSAccessibilityCustomAction(name: preset.title) { [weak self] in
+                guard let self else { return false }
+                self.keepAwakeDuration = preset
+                self.onSelectKeepAwakeDuration?(preset)
+                return true
+            }
+        }
+        actions.append(
+            NSAccessibilityCustomAction(name: L10n.string("keep_awake.auto_release_low_battery")) { [weak self] in
+                guard let self else { return false }
+                self.keepAwakeAutoReleaseLowBattery.toggle()
+                self.onToggleKeepAwakeAutoRelease?(self.keepAwakeAutoReleaseLowBattery)
+                return true
+            }
+        )
+        return actions
+    }
 
     var currentDescription: String {
         let keys = Self.descriptionKeys[index]
@@ -652,6 +755,12 @@ final class DashboardSwitchView: DashboardCardView {
             if let expiresAt = keepAwakeStatus.expiresAt {
                 let remaining = max(0, Int(ceil(expiresAt.timeIntervalSince(keepAwakeNowProvider()))))
                 return L10n.format("keep_awake.active_remaining_format", Self.formatCountdown(remaining))
+            }
+            if keepAwakeStatus.isActive {
+                if keepAwakeStatus.duration != .indefinite {
+                    return "\(L10n.string(keys.on)) · \(KeepAwakePreset(coreDuration: keepAwakeStatus.duration).title)"
+                }
+                return L10n.string(keys.on)
             }
             if keepAwakeDuration != .indefinite {
                 return "\(L10n.string(keys.on)) · \(keepAwakeDuration.title)"
@@ -665,6 +774,16 @@ final class DashboardSwitchView: DashboardCardView {
             return L10n.string("keep_awake.released_timeout")
         }
         return L10n.string(keys.off)
+    }
+
+    private var descriptionTextWidth: CGFloat {
+        let trailingReserve: CGFloat = index == 0 ? 114 : 96
+        return max(0, bounds.width - trailingReserve)
+    }
+
+    func fitsDescriptionWithoutTruncation(minimumFontSize: CGFloat = 9.0) -> Bool {
+        let font = NSFont.systemFont(ofSize: minimumFontSize)
+        return ceil((currentDescription as NSString).size(withAttributes: [.font: font]).width) <= descriptionTextWidth
     }
 
     static func formatCountdown(_ totalSeconds: Int) -> String {
@@ -681,13 +800,13 @@ final class DashboardSwitchView: DashboardCardView {
     override func draw(_ dirtyRect: NSRect) {
         autoreleasepool {
             super.draw(dirtyRect)
-            let badge = NSRect(x: 10, y: (bounds.height - 26) / 2, width: 26, height: 26)
+            let badge = NSRect(x: 8, y: (bounds.height - 26) / 2, width: 26, height: 26)
             (active ? Palette.accent.withAlphaComponent(0.16) : Palette.track).setFill()
             NSBezierPath(roundedRect: badge, xRadius: 7, yRadius: 7).fill()
             symbol(Self.symbols[index], in: badge, size: 12, tint: active ? Palette.accent : .secondaryLabelColor)
-            let trailingReserve: CGFloat = index == 0 ? 132 : 110
-            text(L10n.string(Self.titleKeys[index]), in: NSRect(x: 46, y: 5, width: bounds.width - trailingReserve, height: 17), font: Palette.bodyStrong)
-            text(currentDescription, in: NSRect(x: 46, y: 22, width: bounds.width - trailingReserve, height: 15), font: Palette.caption, color: .secondaryLabelColor)
+            let textWidth = descriptionTextWidth
+            text(L10n.string(Self.titleKeys[index]), in: NSRect(x: 42, y: 5, width: textWidth, height: 17), font: Palette.bodyStrong, minimumFontSize: 10.5)
+            text(currentDescription, in: NSRect(x: 42, y: 22, width: textWidth, height: 15), font: Palette.caption, color: .secondaryLabelColor, minimumFontSize: 9.0)
         }
     }
 }
@@ -716,8 +835,16 @@ final class BrightnessControlSectionView: NSStackView {
     private var displayRows: [DisplayBrightnessItem] = []
     private var followExternalDisplays: Bool
     private var drawerContainer: NSStackView?
+    private var drawerScrollView: NSScrollView?
+    private var drawerScrollHeightConstraint: NSLayoutConstraint?
     private var drawerRowControls: [DrawerRowControls] = []
     private var followExternalSwitch: NSButton?
+    var maxDrawerListHeight: CGFloat? {
+        didSet {
+            guard oldValue != maxDrawerListHeight else { return }
+            syncDrawerContainerModeAndHeight()
+        }
+    }
 
     var onAdjustDisplayBrightness: ((Double, CGDirectDisplayID) -> Void)?
     var onToggleFollowExternalDisplays: ((Bool) -> Void)?
@@ -726,6 +853,7 @@ final class BrightnessControlSectionView: NSStackView {
     var drawerSliderCountForTesting: Int { drawerRowControls.count }
     var drawerSlidersForTesting: [NSSlider] { drawerRowControls.map(\.slider) }
     var followExternalSwitchForTesting: NSButton? { followExternalSwitch }
+    var drawerScrollViewForTesting: NSScrollView? { drawerScrollView }
 
     private var shouldShowDrawerToggle: Bool {
         displayRows.count > 1 || displayRows.contains(where: { !$0.isBuiltIn })
@@ -873,10 +1001,13 @@ final class BrightnessControlSectionView: NSStackView {
             return visibilityChanged
         }
 
-        tearDownDrawer(notifyLayout: false)
+        let focusedDisplayID = focusedDrawerDisplayID()
+        let focusedFollow = isFollowExternalFocused()
+        tearDownDrawer(notifyLayout: false, restoreFocus: false)
         isDrawerExpanded = true
         buildDrawerViews()
         updateDrawerToggleAppearance()
+        restoreDrawerFocus(displayID: focusedDisplayID, followSwitch: focusedFollow)
         return true
     }
 
@@ -897,13 +1028,40 @@ final class BrightnessControlSectionView: NSStackView {
             updateDrawerToggleAppearance()
             onDrawerStateChange?()
         } else {
-            tearDownDrawer(notifyLayout: true)
+            tearDownDrawer(notifyLayout: true, restoreFocus: true)
+        }
+    }
+
+    private func focusedDrawerDisplayID() -> CGDirectDisplayID? {
+        guard let responder = window?.firstResponder as? NSView else { return nil }
+        return drawerRowControls.first { responder === $0.slider || responder.isDescendant(of: $0.rowView) }?.displayID
+    }
+
+    private func isFollowExternalFocused() -> Bool {
+        guard let responder = window?.firstResponder as? NSView, let followExternalSwitch else { return false }
+        return responder === followExternalSwitch || responder.isDescendant(of: followExternalSwitch)
+    }
+
+    private func restoreDrawerFocus(displayID: CGDirectDisplayID?, followSwitch: Bool) {
+        guard let window else { return }
+        if followSwitch, let followExternalSwitch {
+            window.makeFirstResponder(followExternalSwitch)
+        } else if let displayID, let targetSlider = drawerRowControls.first(where: { $0.displayID == displayID })?.slider {
+            window.makeFirstResponder(targetSlider)
+        } else if displayID != nil || followSwitch, !drawerToggleButton.isHidden {
+            window.makeFirstResponder(drawerToggleButton)
         }
     }
 
     /// 收起抽屉或关闭弹窗时立即移除并彻底销毁所有独立滑条与开关子视图，释放内存。
-    func tearDownDrawer(notifyLayout: Bool = false) {
+    func tearDownDrawer(notifyLayout: Bool = false, restoreFocus: Bool = false) {
         let wasExpanded = isDrawerExpanded
+        let hostWindow = window
+        let shouldRestoreToToggle = restoreFocus && wasExpanded && {
+            guard let responder = hostWindow?.firstResponder as? NSView, let container = drawerContainer else { return false }
+            return responder.isDescendant(of: container)
+        }()
+
         for controls in drawerRowControls {
             controls.slider.target = nil
             controls.slider.action = nil
@@ -919,6 +1077,14 @@ final class BrightnessControlSectionView: NSStackView {
             followSwitch.action = nil
             followSwitch.removeFromSuperview()
             followExternalSwitch = nil
+        }
+
+        drawerScrollHeightConstraint?.isActive = false
+        drawerScrollHeightConstraint = nil
+        if let scroll = drawerScrollView {
+            scroll.documentView = nil
+            scroll.removeFromSuperview()
+            drawerScrollView = nil
         }
 
         if let container = drawerContainer {
@@ -937,6 +1103,10 @@ final class BrightnessControlSectionView: NSStackView {
 
         isDrawerExpanded = false
         updateDrawerToggleAppearance()
+
+        if shouldRestoreToToggle, !drawerToggleButton.isHidden {
+            hostWindow?.makeFirstResponder(drawerToggleButton)
+        }
 
         if wasExpanded {
             if notifyLayout {
@@ -957,12 +1127,57 @@ final class BrightnessControlSectionView: NSStackView {
         drawerToggleButton.setAccessibilityExpanded(isDrawerExpanded)
     }
 
+    private var needsDrawerScrollView: Bool {
+        displayRows.count > 3 || maxDrawerListHeight != nil
+    }
+
+    private func naturalDrawerRowsHeight() -> CGFloat {
+        guard !displayRows.isEmpty else { return 0 }
+        return CGFloat(displayRows.count) * 18 + CGFloat(max(0, displayRows.count - 1)) * 4 + 4
+    }
+
+    func estimatedCollapsedHeaderPlusFollowHeight() -> CGFloat {
+        // 供 NativePanelController 计算弹窗剩余预算（包含标题、滑条、提示、背光开关、抽屉开关与跟随开关）
+        let baseHeader = rowHeightEstimate()
+        return baseHeader + (shouldShowDrawerToggle ? 24 : 0)
+    }
+
+    private func rowHeightEstimate() -> CGFloat {
+        arrangedSubviews.filter { $0 !== drawerContainer && !$0.isHidden }.reduce(0) { $0 + $1.fittingSize.height + spacing }
+    }
+
+    private func syncDrawerContainerModeAndHeight() {
+        guard isDrawerExpanded else { return }
+        if needsDrawerScrollView && drawerScrollView == nil {
+            let focusedDisplayID = focusedDrawerDisplayID()
+            let focusedFollow = isFollowExternalFocused()
+            tearDownDrawer(notifyLayout: false, restoreFocus: false)
+            isDrawerExpanded = true
+            buildDrawerViews()
+            restoreDrawerFocus(displayID: focusedDisplayID, followSwitch: focusedFollow)
+            return
+        }
+        if let heightConstraint = drawerScrollHeightConstraint {
+            let natural = naturalDrawerRowsHeight()
+            let cap = maxDrawerListHeight ?? (displayRows.count > 3 ? 72 : natural)
+            let resolved = min(natural, max(36, cap))
+            if abs(heightConstraint.constant - resolved) > 0.5 {
+                heightConstraint.constant = resolved
+            }
+        }
+    }
+
     private func buildDrawerViews() {
         let container = NSStackView()
         container.orientation = .vertical
         container.alignment = .leading
         container.spacing = 4
         container.edgeInsets = NSEdgeInsets(top: 3, left: 4, bottom: 2, right: 0)
+
+        let rowsContainer = NSStackView()
+        rowsContainer.orientation = .vertical
+        rowsContainer.alignment = .leading
+        rowsContainer.spacing = 4
 
         var builtRows: [DrawerRowControls] = []
         builtRows.reserveCapacity(displayRows.count)
@@ -1000,8 +1215,8 @@ final class BrightnessControlSectionView: NSStackView {
             rowStack.orientation = .horizontal
             rowStack.alignment = .centerY
             rowStack.spacing = 6
-            container.addArrangedSubview(rowStack)
-            rowStack.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -4).isActive = true
+            rowsContainer.addArrangedSubview(rowStack)
+            rowStack.widthAnchor.constraint(equalTo: rowsContainer.widthAnchor, constant: -4).isActive = true
 
             builtRows.append(
                 DrawerRowControls(
@@ -1014,6 +1229,29 @@ final class BrightnessControlSectionView: NSStackView {
                     valueLabel: pctLabel
                 )
             )
+        }
+
+        if needsDrawerScrollView {
+            let scroll = NSScrollView()
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.drawsBackground = false
+            rowsContainer.translatesAutoresizingMaskIntoConstraints = false
+            scroll.documentView = rowsContainer
+            container.addArrangedSubview(scroll)
+            scroll.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -4).isActive = true
+            rowsContainer.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+            let natural = naturalDrawerRowsHeight()
+            let cap = maxDrawerListHeight ?? (displayRows.count > 3 ? 72 : natural)
+            let scrollHeight = scroll.heightAnchor.constraint(equalToConstant: min(natural, max(36, cap)))
+            scrollHeight.isActive = true
+            drawerScrollView = scroll
+            drawerScrollHeightConstraint = scrollHeight
+        } else {
+            container.addArrangedSubview(rowsContainer)
+            rowsContainer.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -4).isActive = true
+            drawerScrollView = nil
+            drawerScrollHeightConstraint = nil
         }
 
         let followSwitch = NSButton(
