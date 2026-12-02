@@ -28,7 +28,8 @@ test -f "$DMG" || { echo "DMG not found: $DMG"; exit 1; }
 xcrun stapler validate "$DMG" >/dev/null || { echo "DMG is not notarized and stapled yet: $DMG"; exit 1; }
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/aetherswitch-appcast.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+TMP_APPCAST="$OUT/.appcast.xml.tmp.$$"
+trap 'rm -rf "$STAGE" "$TMP_APPCAST"' EXIT
 cp "$DMG" "$STAGE/"
 
 ARGS=(--download-url-prefix "https://github.com/bcblr1993/AetherSwitch/releases/download/v$VERSION/" "$STAGE")
@@ -37,9 +38,10 @@ if [ -n "${SPARKLE_PRIVATE_KEY:-}" ]; then
 else
     "$GENERATOR" --account AetherSwitch "${ARGS[@]}"
 fi
-cp "$STAGE/appcast.xml" "$OUT/appcast.xml"
+test -s "$STAGE/appcast.xml" || { echo "generate_appcast failed to produce non-empty appcast.xml"; exit 1; }
+cp "$STAGE/appcast.xml" "$TMP_APPCAST"
 
-python3 - "$OUT/appcast.xml" "$VERSION" "$BUILD" "$DMG" <<'PY'
+python3 - "$TMP_APPCAST" "$VERSION" "$BUILD" "$DMG" <<'PY'
 import os, sys, xml.etree.ElementTree as E
 path, version, build, dmg = sys.argv[1:]
 ns = {'s': 'http://www.andymatuschak.org/xml-namespaces/sparkle'}
@@ -57,4 +59,5 @@ text = open(path, encoding='utf-8').read()
 assert '<!-- sparkle-signatures:' in text and 'edSignature:' in text.rsplit('<!-- sparkle-signatures:', 1)[1], 'appcast itself is not signed'
 print(f'Appcast verified: {version} (build {build}), archive signature and feed signature present.')
 PY
+mv -f "$TMP_APPCAST" "$OUT/appcast.xml"
 echo "==> $OUT/appcast.xml"

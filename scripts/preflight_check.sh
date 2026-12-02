@@ -153,14 +153,22 @@ if [ -d "$OUTPUTS_ROOT" ]; then
     done
 fi
 
+while IFS= read -r hist_build; do
+    if [[ "$hist_build" =~ ^[0-9]{10}$ ]]; then
+        if [ -z "$MAX_HIST_BUILD" ] || (( 10#$hist_build > 10#$MAX_HIST_BUILD )); then
+            MAX_HIST_BUILD="$hist_build"
+        fi
+    fi
+done < <(sed -n 's/^## \[[^]]*\] - [0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\} (Build \([0-9]\{10\}\))$/\1/p' "$CHANGELOG_FILE" | tail -n +2)
+
 if [ -n "$MAX_HIST_BUILD" ]; then
     if (( 10#$BUILD_NUMBER <= 10#$MAX_HIST_BUILD )); then
-        echo "❌ BUILD_NUMBER (${BUILD_NUMBER}) 必须严格大于历史最大构建号 (${MAX_HIST_BUILD}) [目录: $OUTPUTS_ROOT]" >&2
+        echo "❌ BUILD_NUMBER (${BUILD_NUMBER}) 必须严格大于历史最大构建号 (${MAX_HIST_BUILD}) [目录: $OUTPUTS_ROOT / CHANGELOG.md]" >&2
         exit 1
     fi
     echo "   ✓ 构建号递增通过: ${BUILD_NUMBER} > 历史最大 ${MAX_HIST_BUILD}"
 else
-    echo "   ✓ 构建号格式有效: ${BUILD_NUMBER} (${OUTPUTS_ROOT} 下无历史 build-* 目录)"
+    echo "   ✓ 构建号格式有效: ${BUILD_NUMBER} (${OUTPUTS_ROOT} 与 CHANGELOG.md 均无历史构建号)"
 fi
 
 echo "==> [4/5] 检查 Developer ID 签名证书与 Sparkle Ed25519 密钥..."
@@ -198,19 +206,19 @@ if [ "$KEYCHAIN_PUBLIC_KEY" != "$SPARKLE_PUBLIC_ED_KEY" ]; then
 fi
 echo "   ✓ Developer ID Application 证书与钥匙串 AetherSwitch Sparkle 密钥校验通过"
 
-echo "==> [5/5] 检查根分区可用磁盘空间 (>= ${MIN_FREE_GIB} GiB)..."
-AVAIL_KIB="$(df -Pk / | awk 'NR==2 {print $4}')"
+echo "==> [5/5] 检查工作区所在磁盘分区可用空间 (>= ${MIN_FREE_GIB} GiB)..."
+AVAIL_KIB="$(df -Pk "$PROJECT_DIR" | awk 'NR==2 {print $4}')"
 if [[ ! "$AVAIL_KIB" =~ ^[0-9]+$ ]]; then
-    echo "❌ 无法读取根分区可用空间" >&2
+    echo "❌ 无法读取工作区磁盘分区可用空间" >&2
     exit 1
 fi
 MIN_FREE_KIB=$(( MIN_FREE_GIB * 1024 * 1024 ))
 AVAIL_GIB="$(awk -v kib="$AVAIL_KIB" 'BEGIN { printf "%.2f", kib / 1048576 }')"
 if (( AVAIL_KIB < MIN_FREE_KIB )); then
-    echo "❌ 根分区可用空间不足: 当前 ${AVAIL_GIB} GiB < 门禁要求 ${MIN_FREE_GIB} GiB" >&2
+    echo "❌ 工作区磁盘分区可用空间不足: 当前 ${AVAIL_GIB} GiB < 门禁要求 ${MIN_FREE_GIB} GiB" >&2
     exit 1
 fi
-echo "   ✓ 根分区可用空间充足: ${AVAIL_GIB} GiB (门槛 >= ${MIN_FREE_GIB} GiB)"
+echo "   ✓ 工作区磁盘分区可用空间充足: ${AVAIL_GIB} GiB (门槛 >= ${MIN_FREE_GIB} GiB)"
 
 echo "=============================================================================="
 echo "✅ Preflight 预检全部通过 (v${VERSION}, Build ${BUILD_NUMBER})"
