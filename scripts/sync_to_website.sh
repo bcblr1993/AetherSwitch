@@ -39,8 +39,7 @@ done < <(find "$SOURCE_DIR" -type f \( -name '*.yaml' -o -name '*.yml' \) -print
 
 echo "==> 同步网站资源至: $DEST"
 mkdir -p "$DEST"
-# 版本记录由官网仓库的 Release 同步工作流维护，这里只同步软件介绍，避免用旧的 releases.yaml 覆盖。
-rm -f "$DEST/releases.yaml"
+# 版本记录与 releases.yaml 由官网仓库的 Release 同步工作流维护，这里只同步软件介绍，绝不删除或覆盖 releases.yaml。
 for item in "$SOURCE_DIR"/*; do
     [ "$(basename "$item")" = "releases.yaml" ] && continue
     rm -rf "$DEST/$(basename "$item")"
