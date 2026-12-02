@@ -286,15 +286,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let savedRows = AppState.shared.displayBrightnessRows
         let injected = savedRows.count < 2
         if injected {
-            AppState.shared.displayBrightnessRows = (1...4).map { idx in
-                DisplayBrightnessItem(
+            var previewRows: [DisplayBrightnessItem] = []
+            for idx in 1...4 {
+                let displayName: String = if idx == 1 {
+                    L10n.string("brightness.builtin_display")
+                } else {
+                    "\(L10n.string("brightness.external_display")) \(idx)"
+                }
+                let item = DisplayBrightnessItem(
                     id: CGDirectDisplayID(idx),
-                    name: idx == 1 ? L10n.string("brightness.builtin_display") : "\(L10n.string("brightness.external_display")) \(idx)",
+                    name: displayName,
                     isBuiltIn: idx == 1,
                     brightness: 0.7,
                     supportsControl: true
                 )
+                previewRows.append(item)
             }
+            AppState.shared.displayBrightnessRows = previewRows
         }
         var drawerHeight: CGFloat?
         var drawerExercised = false
