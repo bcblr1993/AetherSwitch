@@ -29,15 +29,19 @@ case "$RELEASE_BRANCH" in
 esac
 test -z "$(git status --porcelain)" || { echo "Release build requires a clean working tree"; exit 1; }
 test ! -e "$OUTPUT_DIR" || { echo "Output already exists: $OUTPUT_DIR"; exit 1; }
-security find-identity -v -p codesigning | grep -q "$CERT_NAME" || { echo "Required Developer ID certificate is unavailable"; exit 1; }
+security find-identity -v -p codesigning | grep -Fq -- "$CERT_NAME" || { echo "Required Developer ID certificate is unavailable"; exit 1; }
 
 # 保留旧候选包与校验清单，供发布验收和回退使用。
 BUILD_SUCCEEDED=0
 CREATED_OUTPUT_DIR=0
 DMG_ROOT=""
+APPINTENTS_TMP=""
 
 cleanup_on_exit() {
     local exit_code=$?
+    if [ -n "${APPINTENTS_TMP:-}" ] && [ -d "$APPINTENTS_TMP" ]; then
+        rm -rf -- "$APPINTENTS_TMP"
+    fi
     if [ -n "${DMG_ROOT:-}" ] && [ -d "$DMG_ROOT" ]; then
         rm -rf -- "$DMG_ROOT"
     fi
@@ -117,7 +121,7 @@ cat <<EOF > "$OUTPUT_DIR/${APP_NAME}.app/Contents/Info.plist"
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>AetherSwitch 通过系统事件切换 macOS 的浅色与深色外观。</string>
+    <string>AetherSwitch uses System Events to toggle macOS Light and Dark appearance.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>SUFeedURL</key>
@@ -144,16 +148,53 @@ cat <<EOF > "$OUTPUT_DIR/${APP_NAME}.app/Contents/Info.plist"
 </plist>
 EOF
 
-if [ -f "$PROJECT_DIR/Resources/AppIcon.icns" ]; then
-    cp "$PROJECT_DIR/Resources/AppIcon.icns" "$OUTPUT_DIR/${APP_NAME}.app/Contents/Resources/AppIcon.icns"
-fi
+test -s "$PROJECT_DIR/Resources/AppIcon.icns" || { echo "Missing or empty AppIcon.icns"; exit 1; }
+cp "$PROJECT_DIR/Resources/AppIcon.icns" "$OUTPUT_DIR/${APP_NAME}.app/Contents/Resources/AppIcon.icns"
 
 # 打包原生中英双语本地化资源（zh-Hans.lproj / en.lproj）
 for LPROJ in zh-Hans.lproj en.lproj; do
     SRC_LPROJ="$PROJECT_DIR/Sources/ControlLite/Resources/$LPROJ"
     test -f "$SRC_LPROJ/Localizable.strings" || { echo "Missing localization resource: $SRC_LPROJ/Localizable.strings"; exit 1; }
+    test -f "$SRC_LPROJ/InfoPlist.strings" || { echo "Missing InfoPlist localization: $SRC_LPROJ/InfoPlist.strings"; exit 1; }
     ditto "$SRC_LPROJ" "$OUTPUT_DIR/${APP_NAME}.app/Contents/Resources/$LPROJ"
 done
+
+# 生成 AppIntents / Spotlight 原生元数据（Contents/Resources/Metadata.appintents）
+echo "==> 提取 AppIntents 常量并生成 Metadata.appintents..."
+APPINTENTS_PROCESSOR="$(xcrun --find appintentsmetadataprocessor)"
+APPINTENTS_TOOLCHAIN_DIR="$(cd "$(dirname "$APPINTENTS_PROCESSOR")/../.." && pwd)"
+APPINTENTS_SDK_ROOT="$(xcrun --show-sdk-path)"
+APPINTENTS_XCODE_VER="$(xcodebuild -version | awk '/Build version/ {print $3}')"
+APPINTENTS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/aetherswitch-intents.XXXXXX")"
+printf '["AppIntent","AppEnum","AppEntity","AppShortcutsProvider","AppShortcutProviding","AppIntentsPackage"]\n' > "$APPINTENTS_TMP/protocols.json"
+INTENTS_FILE="$PROJECT_DIR/Sources/ControlLite/Intents/AetherSwitchIntents.swift"
+printf '%s\n' "$INTENTS_FILE" > "$APPINTENTS_TMP/sources.txt"
+OTHER_SWIFT_FILES=()
+while IFS= read -r swift_file; do
+    OTHER_SWIFT_FILES+=("$swift_file")
+done < <(find "$PROJECT_DIR/Sources/ControlLite" -name '*.swift' ! -name 'AetherSwitchIntents.swift' | sort)
+xcrun swift-frontend -typecheck -swift-version 6 -target arm64-apple-macos14.0 -sdk "$APPINTENTS_SDK_ROOT" \
+    -module-name ControlLite \
+    -F "$SPARKLE_DIR/Sparkle.xcframework/macos-arm64_x86_64" \
+    -const-gather-protocols-list "$APPINTENTS_TMP/protocols.json" \
+    -emit-const-values-path "$APPINTENTS_TMP/AetherSwitchIntents.swiftconstvalues" \
+    -primary-file "$INTENTS_FILE" \
+    "${OTHER_SWIFT_FILES[@]}"
+printf '%s\n' "$APPINTENTS_TMP/AetherSwitchIntents.swiftconstvalues" > "$APPINTENTS_TMP/constvals.txt"
+"$APPINTENTS_PROCESSOR" \
+    --output "$OUTPUT_DIR/${APP_NAME}.app/Contents/Resources" \
+    --toolchain-dir "$APPINTENTS_TOOLCHAIN_DIR" \
+    --module-name ControlLite \
+    --sdk-root "$APPINTENTS_SDK_ROOT" \
+    --xcode-version "$APPINTENTS_XCODE_VER" \
+    --platform-family macOS \
+    --deployment-target 14.0 \
+    --target-triple arm64-apple-macos14.0 \
+    --source-file-list "$APPINTENTS_TMP/sources.txt" \
+    --swift-const-vals-list "$APPINTENTS_TMP/constvals.txt" \
+    --force
+rm -rf -- "$APPINTENTS_TMP"
+APPINTENTS_TMP=""
 
 echo "==> [4/5] 执行代码签名与完整性校验..."
 echo "使用官方证书签名: $CERT_NAME"
@@ -167,22 +208,44 @@ codesign --force --timestamp --options runtime --entitlements "$PROJECT_DIR/Reso
 
 codesign --verify --deep --strict --verbose=2 "$OUTPUT_DIR/${APP_NAME}.app"
 
-# 在线更新链路自检：任何一项缺失或不匹配，已安装的用户就无法再在线升级，必须在发布前发现。
+# 在线更新链路与资源自检：任何一项缺失或不匹配，已安装的用户就无法再在线升级，必须在发布前发现。
 APP_BUNDLE="$OUTPUT_DIR/${APP_NAME}.app"
 for KEY in SUFeedURL SUPublicEDKey SURequireSignedFeed SUVerifyUpdateBeforeExtraction CFBundleLocalizations; do
     /usr/libexec/PlistBuddy -c "Print :$KEY" "$APP_BUNDLE/Contents/Info.plist" >/dev/null || { echo "Info.plist is missing $KEY"; exit 1; }
 done
 # 应用必须声明支持简体中文，否则系统把整个应用按英文处理，Sparkle 自带的中文翻译不会生效（更新窗口会显示英文）。
 /usr/libexec/PlistBuddy -c "Print :CFBundleLocalizations" "$APP_BUNDLE/Contents/Info.plist" | grep -q "zh-Hans" || { echo "Info.plist does not declare zh-Hans localization"; exit 1; }
+test -s "$APP_BUNDLE/Contents/Resources/AppIcon.icns" || { echo "App bundle is missing or empty AppIcon.icns"; exit 1; }
 for LPROJ in zh-Hans.lproj en.lproj; do
     test -s "$APP_BUNDLE/Contents/Resources/$LPROJ/Localizable.strings" || { echo "App bundle is missing $LPROJ/Localizable.strings"; exit 1; }
+    test -s "$APP_BUNDLE/Contents/Resources/$LPROJ/InfoPlist.strings" || { echo "App bundle is missing $LPROJ/InfoPlist.strings"; exit 1; }
 done
+METADATA_ACTIONS="$APP_BUNDLE/Contents/Resources/Metadata.appintents/extract.actionsdata"
+test -s "$METADATA_ACTIONS" || { echo "App bundle is missing Metadata.appintents/extract.actionsdata"; exit 1; }
+python3 - "$METADATA_ACTIONS" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+actions = set(data.get("actions", {}).keys())
+raw_enums = data.get("enums", [])
+if isinstance(raw_enums, dict):
+    enums = set(raw_enums.keys())
+elif isinstance(raw_enums, list):
+    enums = {item.get("identifier") for item in raw_enums if isinstance(item, dict) and item.get("identifier")}
+else:
+    enums = set()
+shortcuts = data.get("autoShortcuts", [])
+required_actions = {"EnableKeepAwakeIntent", "TogglePresentationModeIntent", "GetSystemSnapshotIntent"}
+assert required_actions.issubset(actions), f"Missing AppIntents actions: {required_actions - actions}"
+assert "KeepAwakeDurationAppEnum" in enums, f"Missing KeepAwakeDurationAppEnum in {enums}"
+assert isinstance(shortcuts, list) and len(shortcuts) >= 3, f"Expected >= 3 autoShortcuts, got {shortcuts!r}"
+print(f"Metadata.appintents verified: actions={sorted(actions)}, enums={sorted(enums)}, autoShortcuts={len(shortcuts)}")
+PY
 test -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework/Versions/B/Resources/zh_CN.lproj" || { echo "Sparkle.framework has no zh_CN localization"; exit 1; }
 test -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" || { echo "Sparkle.framework is not embedded"; exit 1; }
 otool -l "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | grep -q "@executable_path/../Frameworks" || { echo "Executable has no rpath to Contents/Frameworks"; exit 1; }
 KEYCHAIN_PUBLIC_KEY="$("$SPARKLE_DIR/bin/generate_keys" --account AetherSwitch -p 2>/dev/null || true)"
 [ "$KEYCHAIN_PUBLIC_KEY" = "$SPARKLE_PUBLIC_ED_KEY" ] || { echo "SUPublicEDKey does not match the AetherSwitch signing key in the keychain"; exit 1; }
-echo "Update configuration verified (feed, public key, framework, rpath, zh-Hans localization)."
+echo "Update configuration verified (feed, public key, framework, rpath, zh-Hans localization, Metadata.appintents)."
 
 echo "==> [5/5] 生成 DMG 安装包与发布校验清单 SHA256SUMS.txt..."
 cd "$OUTPUT_DIR"
@@ -200,9 +263,7 @@ fi
 rm -rf "$DMG_ROOT"
 DMG_ROOT=""
 
-if security find-identity -v -p codesigning | grep -q "$CERT_NAME"; then
-    codesign --force --timestamp --sign "$CERT_NAME" "${APP_NAME}-${VERSION}-arm64.dmg"
-fi
+codesign --force --timestamp --sign "$CERT_NAME" "${APP_NAME}-${VERSION}-arm64.dmg"
 
 shasum -a 256 "${APP_NAME}-${VERSION}-arm64.dmg" "${APP_NAME}-${VERSION}-arm64.tar.gz" > SHA256SUMS.txt
 BUILD_SUCCEEDED=1

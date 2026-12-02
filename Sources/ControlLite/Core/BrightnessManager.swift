@@ -88,22 +88,25 @@ public final class BrightnessManager: ObservableObject {
             }
         }
         var message: String {
-            guard hasRefreshed else { return "正在读取显示器…" }
-            guard !displays.isEmpty else { return "没有可用的显示器" }
+            guard hasRefreshed else { return L10n.string("brightness.loading") }
+            guard !displays.isEmpty else { return L10n.string("brightness.message_empty") }
             let failures = displays.filter { $0.issue != nil }
             if let first = failures.first, let issue = first.issue {
-                return "\(first.name)：\(issue)\(failures.count > 1 ? "（另有 \(failures.count - 1) 块）" : "")"
+                let extra = failures.count > 1 ? L10n.format("brightness.issue_more_format", failures.count - 1) : ""
+                return L10n.format("brightness.issue_format", first.name, L10n.localizeCoreStatus(issue), extra)
             }
             if displays.contains(where: \.isBacklightOff) {
-                return "外屏背光已关闭 · 调高亮度恢复"
+                return L10n.string("brightness.message_backlight_off")
             }
             if displays.contains(where: \.isSoftwareBlackout) {
-                return "外屏已软件全黑 · 调高滑条恢复（背光仍可能亮）"
+                return L10n.string("brightness.message_software_blackout")
             }
-            if systemObservationUnavailable { return "系统亮度同步不可用 · 拖动滑条同步" }
+            if systemObservationUnavailable { return L10n.string("brightness.message_sync_unavailable") }
             let values = displays.compactMap(\.value)
             let differs = (values.max() ?? 0) - (values.min() ?? 0) > 0.015
-            return differs ? "亮度不同 · 拖动后同步 \(values.count) 块屏幕" : "同步控制 \(values.count) 块屏幕"
+            return differs
+                ? L10n.format("brightness.sync_message_differs_format", values.count)
+                : L10n.format("brightness.sync_message_synced_format", values.count)
         }
     }
 

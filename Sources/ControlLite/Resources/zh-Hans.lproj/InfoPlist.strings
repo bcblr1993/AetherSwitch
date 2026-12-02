@@ -1,0 +1,2 @@
+/* Simplified Chinese (zh-Hans) InfoPlist.strings for AetherSwitch */
+"NSAppleEventsUsageDescription" = "AetherSwitch 通过系统事件切换 macOS 的浅色与深色外观。";

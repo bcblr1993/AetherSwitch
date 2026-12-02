@@ -972,6 +972,18 @@ public final class SystemMonitor: @unchecked Sendable {
 
     // MARK: - Uptime & Load Average
 
+    static func formatUptime(seconds uptimeSec: TimeInterval) -> String {
+        let clamped = max(0, Int(uptimeSec))
+        let days = clamped / 86400
+        let hours = (clamped % 86400) / 3600
+        let minutes = (clamped % 3600) / 60
+        if days > 0 {
+            return L10n.format("uptime.days_hours_format", days, hours)
+        } else {
+            return L10n.format("uptime.hours_minutes_format", hours, minutes)
+        }
+    }
+
     private func fetchUptime() -> String {
         var boottime = timeval()
         var size = MemoryLayout<timeval>.size
@@ -984,14 +996,7 @@ public final class SystemMonitor: @unchecked Sendable {
         } else {
             uptimeSec = ProcessInfo.processInfo.systemUptime
         }
-        let days = Int(uptimeSec) / 86400
-        let hours = (Int(uptimeSec) % 86400) / 3600
-        let minutes = (Int(uptimeSec) % 3600) / 60
-        if days > 0 {
-            return "\(days)天\(hours)小时"
-        } else {
-            return "\(hours)小时\(minutes)分"
-        }
+        return Self.formatUptime(seconds: uptimeSec)
     }
 
     private func fetchLoadAvg() -> (Double, Double, Double) {

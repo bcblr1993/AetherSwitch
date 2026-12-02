@@ -179,7 +179,7 @@ struct SystemStatusStripSummary: Equatable {
         }
         let swapUsedGB = max(0, metrics.ramSwapUsedMB) / 1024.0
         let swapText = swapUsedGB >= 0.05 ? L10n.format("strip.swap_format", swapUsedGB) : L10n.string("strip.swap_zero")
-        let uptime = metrics.uptimeString.isEmpty ? "—" : metrics.uptimeString
+        let uptime = metrics.uptimeString.isEmpty ? "—" : L10n.localizeUptime(metrics.uptimeString)
         return SystemStatusStripSummary(
             thermalDotLevel: thermalLevel,
             thermalText: thermalText,
@@ -822,13 +822,13 @@ final class BrightnessControlSectionView: NSStackView {
             messageLabel.stringValue = message
         }
         toolTip = snapshot.displays.map { display in
-            let detail = display.issue
+            let detail = display.issue.map(L10n.localizeCoreStatus)
                 ?? (display.isBacklightOff
                     ? L10n.string("brightness.status_backlight_off")
                     : display.isSoftwareBlackout
                         ? L10n.string("brightness.status_software_blackout")
                         : display.value.map { "\(Int(($0 * 100).rounded()))%" } ?? L10n.string("card.unavailable"))
-            return "\(display.name)：\(detail)"
+            return L10n.format("brightness.issue_format", display.name, detail, "")
         }.joined(separator: "\n")
         return messageChanged
     }

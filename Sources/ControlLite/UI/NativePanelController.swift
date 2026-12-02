@@ -240,6 +240,7 @@ final class NativePanelController: NSViewController {
         loginItemSwitch.controlSize = .mini
         loginItemSwitch.target = self
         loginItemSwitch.action = #selector(toggleLoginItem(_:))
+        loginItemSwitch.setAccessibilityIdentifier("login_item_switch")
         loginItemSwitch.setAccessibilityLabel(L10n.string("login_item.title"))
         let loginRow = NSStackView(views: [label(L10n.string("login_item.title"), font: Palette.caption), spacer(), loginItemSwitch])
         root.addArrangedSubview(loginRow)

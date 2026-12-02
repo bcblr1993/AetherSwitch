@@ -469,6 +469,14 @@ public final class AppState: ObservableObject {
         tick()
     }
 
+    public func syncFromSwitchManagerForIntent() {
+        let updatedSwitches = switchMgr.getCurrentStates()
+        let updatedKeepAwake = switchMgr.getKeepAwakeStatus()
+        switchRevision &+= 1
+        switches = updatedSwitches
+        keepAwakeStatus = updatedKeepAwake
+    }
+
     // MARK: - 快捷开关触发
 
     public func toggleKeepAwake() {

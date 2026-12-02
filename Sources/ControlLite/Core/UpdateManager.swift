@@ -47,7 +47,9 @@ public final class UpdateManager: NSObject, ObservableObject {
     }
 
     /// 面板底部按钮与右键菜单共用的标题。
-    public var checkTitle: String { availableVersion.map { "更新至 \($0)" } ?? "检查更新" }
+    public var checkTitle: String {
+        availableVersion.map { L10n.format("footer.update_to_format", $0) } ?? L10n.string("footer.check_updates")
+    }
 
     public func start() {
         guard controller == nil, isConfigured else { return }

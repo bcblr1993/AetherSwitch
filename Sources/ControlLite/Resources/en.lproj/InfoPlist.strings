@@ -1,0 +1,2 @@
+/* English (en) InfoPlist.strings for AetherSwitch */
+"NSAppleEventsUsageDescription" = "AetherSwitch uses System Events to toggle macOS Light and Dark appearance.";
