@@ -262,12 +262,18 @@ final class DisplayGammaBlackout: @unchecked Sendable {
         return succeeded
     }
 
-    func reconcile(online: [UInt32]) {
+    func reconcile(online: [UInt32], preserving: Set<UInt32> = []) {
         operationLock.lock()
         defer { operationLock.unlock() }
         let entries = withFastState { $0.entries }
         var staleIDs: [UInt32] = []
         for (id, entry) in entries {
+            if preserving.contains(id) {
+                if online.contains(id) && entry.saved.identity != backend.identity(id) {
+                    staleIDs.append(id)
+                }
+                continue
+            }
             if !online.contains(id) || entry.saved.identity != backend.identity(id) {
                 staleIDs.append(id)
             }

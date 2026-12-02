@@ -12,24 +12,47 @@ on:
         description: 要同步的 Release 标签（如 v1.0.27）
         required: true
 
-permissions: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}"
+  cancel-in-progress: false
 
 jobs:
   notify:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.draft
+    if: github.event_name == 'workflow_dispatch' || (!github.event.release.draft && !github.event.release.prerelease)
     steps:
+      - name: 校验 Release 标签、Token 与必需产物
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          SITE_TOKEN: ${{ secrets.AETHERNATIVE_SITE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "::error::缺少 Release 标签"
+            exit 1
+          fi
+          if [ -z "$SITE_TOKEN" ]; then
+            echo "::error::缺少仓库 Secret AETHERNATIVE_SITE_TOKEN"
+            exit 1
+          fi
+          ASSETS="$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '.assets[].name')"
+          for required in ".dmg" ".tar.gz" "SHA256SUMS.txt" "appcast.xml"; do
+            if ! printf '%s\n' "$ASSETS" | grep -Fq "$required"; then
+              echo "::error::Release $TAG 缺少必需资产 ($required)"
+              exit 1
+            fi
+          done
+
       - name: 通知 aethernative.com
         env:
           APP_ID: aetherswitch
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           GH_TOKEN: ${{ secrets.AETHERNATIVE_SITE_TOKEN }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::缺少仓库 Secret AETHERNATIVE_SITE_TOKEN"
-            exit 1
-          fi
           jq -n --arg app "$APP_ID" --arg tag "$TAG" \
             '{event_type: "app-release", client_payload: {app: $app, tag: $tag}}' \
             | gh api repos/bcblr1993/aethernative-site/dispatches --input -

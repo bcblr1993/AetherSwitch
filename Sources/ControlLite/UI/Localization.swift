@@ -88,19 +88,42 @@ public enum L10n {
         guard currentLanguage == "en" else { return raw }
         switch raw {
         case "正常": return "Normal"
+        case "温热", "偏高": return "Fair"
+        case "降频警告", "高热": return "Serious"
+        case "严重受限", "严重": return "Critical"
         case "警告": return "Warning"
-        case "严重": return "Critical"
-        case "偏高": return "Fair"
-        case "高热": return "Serious"
+        case "未知": return "Unknown"
         case "不可用": return "Unavailable"
         case "无内置电池": return "No Built-in Battery"
+        case "启动磁盘": return "Startup Disk"
         default:
             return raw
+                .replacingOccurrences(of: "内置屏幕", with: "Built-in Display")
+                .replacingOccurrences(of: "外接屏幕", with: "External Display")
                 .replacingOccurrences(of: "不可用", with: "Unavailable")
                 .replacingOccurrences(of: "充电中", with: "Charging")
                 .replacingOccurrences(of: "接通电源", with: "On AC Power")
                 .replacingOccurrences(of: "电池供电", with: "On Battery")
         }
+    }
+
+    private static let uptimeDaysRegex = try? NSRegularExpression(pattern: #"^(\d+)天(\d+)小时$"#)
+    private static let uptimeHoursRegex = try? NSRegularExpression(pattern: #"^(\d+)小时(\d+)分$"#)
+
+    static func localizeUptime(_ raw: String) -> String {
+        guard currentLanguage == "en" else { return raw }
+        let nsRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        if let m = uptimeDaysRegex?.firstMatch(in: raw, range: nsRange),
+           let r1 = Range(m.range(at: 1), in: raw),
+           let r2 = Range(m.range(at: 2), in: raw) {
+            return "\(raw[r1])d \(raw[r2])h"
+        }
+        if let m = uptimeHoursRegex?.firstMatch(in: raw, range: nsRange),
+           let r1 = Range(m.range(at: 1), in: raw),
+           let r2 = Range(m.range(at: 2), in: raw) {
+            return "\(raw[r1])h \(raw[r2])m"
+        }
+        return raw
     }
 
     private static func lookupInBundle(key: String, language: String) -> String? {
@@ -170,12 +193,16 @@ public enum L10n {
         [
         // Tabs
         "tab.overview": "概览",
+        "tab.overview.short": "概览",
         "tab.cpu": "CPU",
         "tab.gpu": "GPU",
         "tab.ram": "内存",
+        "tab.ram.short": "内存",
         "tab.disk": "磁盘",
         "tab.network": "网络",
+        "tab.network.short": "网络",
         "tab.battery": "电池",
+        "tab.battery.short": "电池",
 
         // Header
         "header.settings_hint": "菜单栏外观设置",
@@ -270,8 +297,10 @@ public enum L10n {
         "card.gpu": "GPU",
         "card.ram": "内存",
         "card.disk": "磁盘",
-        "card.cpu_detail_temp_format": "%.0f°C · 用户 %.0f%% · 系统 %.0f%%",
-        "card.cpu_detail_format": "用户 %.0f%% · 系统 %.0f%%",
+        "card.cpu_detail_temp_format": "%.0f°C · %.0f%%/%.0f%%",
+        "card.cpu_detail_format": "用 %.0f%% · 系 %.0f%%",
+        "card.cpu_detail_a11y_temp_format": "%.0f°C · 用户 %.0f%% · 系统 %.0f%%",
+        "card.cpu_detail_a11y_format": "用户 %.0f%% · 系统 %.0f%%",
         "card.gpu_cores_format": "%d 核心",
         "card.no_reading": "暂无可用读数",
         "card.unavailable": "不可用",
@@ -499,7 +528,65 @@ public enum L10n {
         "about.website": "官方网站",
         "about.github": "GitHub",
         "about.issues": "问题反馈",
-        "about.back": "返回"
+        "about.back": "返回",
+
+        // Core, Brightness, Login Item & AppIntents
+        "uptime.days_hours_format": "%d天%d小时",
+        "uptime.hours_minutes_format": "%d小时%d分",
+        "core.status.startup_disk": "启动磁盘",
+        "brightness.builtin_display": "内置屏幕",
+        "brightness.external_display_format": "外接屏幕 %u",
+        "brightness.issue_format": "%@：%@%@",
+        "brightness.issue_more_format": "（另有 %d 块）",
+        "brightness.sync_message_differs_format": "亮度不同 · 拖动后同步 %d 块屏幕",
+        "brightness.sync_message_synced_format": "同步控制 %d 块屏幕",
+        "brightness.message_empty": "没有可用的显示器",
+        "brightness.message_backlight_off": "外屏背光已关闭 · 调高亮度恢复",
+        "brightness.message_software_blackout": "外屏已软件全黑 · 调高滑条恢复（背光仍可能亮）",
+        "brightness.message_sync_unavailable": "系统亮度同步不可用 · 拖动滑条同步",
+        "brightness.error.no_interface": "无法识别亮度接口，请检查 DDC/CI 与连接方式",
+        "brightness.error.restore_backlight": "无法恢复外屏背光，请调高亮度重试",
+        "brightness.error.ddc_unreadable": "亮度不可读，请开启显示器的 DDC/CI",
+        "brightness.error.disconnected": "显示器已断开，请刷新",
+        "brightness.error.system_failed": "系统亮度设置失败",
+        "brightness.error.reconnect_failed": "无法重新连接亮度接口",
+        "brightness.error.software_dim_failed": "无法软件调暗，请检查 HDR 或色彩设置",
+        "brightness.error.ddc_rejected": "显示器未接受亮度设置，请检查 HDR 或图像模式",
+        "brightness.error.ddc_write_failed": "亮度设置失败，请检查 DDC/CI 与连接",
+        "brightness.error.backlight_unconfirmed": "无法确认背光状态 · 调高亮度恢复",
+        "login_item.requires_approval": "请在系统设置的登录项中允许 AetherSwitch。",
+        "login_item.unavailable": "请安装并运行完整的 AetherSwitch 应用。",
+        "login_item.action.enable": "开启",
+        "login_item.action.disable": "关闭",
+        "login_item.error_format": "无法%@开机自启动：%@",
+        "intent.keep_awake.guard_on": "已开启低电量自动释放",
+        "intent.keep_awake.guard_off": "已关闭低电量自动释放",
+        "intent.keep_awake.success_format": "已开启屏幕常亮（%@，%@）",
+        "intent.keep_awake.failed": "开启屏幕常亮失败",
+        "intent.presentation.enabled": "演示模式已开启（已隐藏桌面图标并开启屏幕常亮）",
+        "intent.presentation.partial_format": "演示模式部分开启（隐藏桌面：%@，屏幕常亮：%@）",
+        "intent.presentation.disabled": "演示模式已关闭（已恢复桌面图标并释放屏幕常亮）",
+        "intent.presentation.disable_partial_format": "演示模式关闭未完全生效（隐藏桌面：%@，屏幕常亮：%@）",
+        "intent.state.on": "已开启",
+        "intent.state.off": "未开启",
+        "intent.state.restored": "已恢复",
+        "intent.state.released": "已释放",
+        "intent.snapshot.charging": " 充电中",
+        "Keep Screen Awake": "开启屏幕常亮",
+        "Prevent display sleep with optional duration and low-battery auto-release.": "防止显示器自动休眠，支持设定持续时长与低电量自动释放。",
+        "Duration": "持续时长",
+        "Low-Battery Auto-Release": "低电量自动释放",
+        "Keep Awake Duration": "常亮持续时长",
+        "Indefinitely": "无限期",
+        "30 Minutes": "30 分钟",
+        "1 Hour": "1 小时",
+        "2 Hours": "2 小时",
+        "Toggle Presentation Mode": "切换演示模式",
+        "Hide desktop icons and enable Keep Awake together; leave empty to toggle.": "一键联动隐藏桌面图标与防休眠常亮；留空参数则自动切换当前状态。",
+        "Enable Presentation Mode": "启用演示模式",
+        "Get System Snapshot": "获取系统状态快照",
+        "Sample CPU, GPU, memory, disk, network, and thermal status as a summary.": "快速采样 CPU、GPU、内存、磁盘、网络与温度状态并返回结构化摘要。",
+        "System Snapshot": "系统状态快照"
         ]
     }
 
@@ -507,12 +594,16 @@ public enum L10n {
         [
         // Tabs
         "tab.overview": "Overview",
+        "tab.overview.short": "Home",
         "tab.cpu": "CPU",
         "tab.gpu": "GPU",
         "tab.ram": "Memory",
+        "tab.ram.short": "RAM",
         "tab.disk": "Disk",
         "tab.network": "Network",
+        "tab.network.short": "Net",
         "tab.battery": "Battery",
+        "tab.battery.short": "Batt",
 
         // Header
         "header.settings_hint": "Menu Bar Appearance Settings",
@@ -607,8 +698,10 @@ public enum L10n {
         "card.gpu": "GPU",
         "card.ram": "Memory",
         "card.disk": "Disk",
-        "card.cpu_detail_temp_format": "%.0f°C · User %.0f%% · Sys %.0f%%",
-        "card.cpu_detail_format": "User %.0f%% · Sys %.0f%%",
+        "card.cpu_detail_temp_format": "%.0f°C · %.0f%%/%.0f%%",
+        "card.cpu_detail_format": "Usr %.0f%% · Sys %.0f%%",
+        "card.cpu_detail_a11y_temp_format": "%.0f°C · User %.0f%% · Sys %.0f%%",
+        "card.cpu_detail_a11y_format": "User %.0f%% · Sys %.0f%%",
         "card.gpu_cores_format": "%d Cores",
         "card.no_reading": "No readings available",
         "card.unavailable": "Unavailable",
@@ -836,7 +929,65 @@ public enum L10n {
         "about.website": "Official Website",
         "about.github": "GitHub",
         "about.issues": "Issues",
-        "about.back": "Back"
+        "about.back": "Back",
+
+        // Core, Brightness, Login Item & AppIntents
+        "uptime.days_hours_format": "%dd %dh",
+        "uptime.hours_minutes_format": "%dh %dm",
+        "core.status.startup_disk": "Startup Disk",
+        "brightness.builtin_display": "Built-in Display",
+        "brightness.external_display_format": "External Display %u",
+        "brightness.issue_format": "%@: %@%@",
+        "brightness.issue_more_format": " (+%d more)",
+        "brightness.sync_message_differs_format": "Differs · Drag to sync %d displays",
+        "brightness.sync_message_synced_format": "Syncing %d displays",
+        "brightness.message_empty": "No displays available",
+        "brightness.message_backlight_off": "External backlight off · Raise to wake",
+        "brightness.message_software_blackout": "Software blackout · Raise slider to restore",
+        "brightness.message_sync_unavailable": "System sync unavailable · Drag slider to sync",
+        "brightness.error.no_interface": "Display interface unrecognized; check DDC/CI & cable",
+        "brightness.error.restore_backlight": "Unable to wake external backlight; raise brightness to retry",
+        "brightness.error.ddc_unreadable": "Brightness unreadable; enable DDC/CI on monitor",
+        "brightness.error.disconnected": "Display disconnected; please refresh",
+        "brightness.error.system_failed": "Failed to set system brightness",
+        "brightness.error.reconnect_failed": "Unable to reconnect display interface",
+        "brightness.error.software_dim_failed": "Software dimming failed; check HDR or color settings",
+        "brightness.error.ddc_rejected": "Monitor rejected brightness; check HDR or picture mode",
+        "brightness.error.ddc_write_failed": "Brightness write failed; check DDC/CI & cable",
+        "brightness.error.backlight_unconfirmed": "Backlight state unconfirmed · Raise to wake",
+        "login_item.requires_approval": "Allow AetherSwitch in System Settings > Login Items.",
+        "login_item.unavailable": "Install and launch the full AetherSwitch app bundle.",
+        "login_item.action.enable": "enable",
+        "login_item.action.disable": "disable",
+        "login_item.error_format": "Unable to %@ Launch at Login: %@",
+        "intent.keep_awake.guard_on": "Low-battery auto-release enabled",
+        "intent.keep_awake.guard_off": "Low-battery auto-release disabled",
+        "intent.keep_awake.success_format": "Keep Awake enabled (%@, %@)",
+        "intent.keep_awake.failed": "Failed to enable Keep Awake",
+        "intent.presentation.enabled": "Presentation mode enabled (desktop hidden and Keep Awake active)",
+        "intent.presentation.partial_format": "Presentation mode partially active (Hide Desktop: %@, Keep Awake: %@)",
+        "intent.presentation.disabled": "Presentation mode disabled (desktop restored and Keep Awake released)",
+        "intent.presentation.disable_partial_format": "Presentation mode not fully disabled (Hide Desktop: %@, Keep Awake: %@)",
+        "intent.state.on": "On",
+        "intent.state.off": "Off",
+        "intent.state.restored": "Restored",
+        "intent.state.released": "Released",
+        "intent.snapshot.charging": " Charging",
+        "Keep Screen Awake": "Keep Screen Awake",
+        "Prevent display sleep with optional duration and low-battery auto-release.": "Prevent display sleep with optional duration and low-battery auto-release.",
+        "Duration": "Duration",
+        "Low-Battery Auto-Release": "Low-Battery Auto-Release",
+        "Keep Awake Duration": "Keep Awake Duration",
+        "Indefinitely": "Indefinitely",
+        "30 Minutes": "30 Minutes",
+        "1 Hour": "1 Hour",
+        "2 Hours": "2 Hours",
+        "Toggle Presentation Mode": "Toggle Presentation Mode",
+        "Hide desktop icons and enable Keep Awake together; leave empty to toggle.": "Hide desktop icons and enable Keep Awake together; leave empty to toggle.",
+        "Enable Presentation Mode": "Enable Presentation Mode",
+        "Get System Snapshot": "Get System Snapshot",
+        "Sample CPU, GPU, memory, disk, network, and thermal status as a summary.": "Sample CPU, GPU, memory, disk, network, and thermal status as a summary.",
+        "System Snapshot": "System Snapshot"
         ]
     }
 }

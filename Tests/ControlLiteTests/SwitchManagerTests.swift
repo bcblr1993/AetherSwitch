@@ -12,9 +12,7 @@ final class SwitchManagerTests: XCTestCase {
     }
 
     func testKeepAwakeAssertionLifecycle() {
-        let suite = "AetherSwitch.KeepAwakeTest.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let manager = SwitchManager(defaults: defaults)
         
         // 激活常亮
@@ -33,9 +31,7 @@ final class SwitchManagerTests: XCTestCase {
     }
 
     func testKeepAwakeRemembersOnAndOffAcrossManagerLifetimes() {
-        let suite = "AetherSwitch.KeepAwakeRestore.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let first = SwitchManager(defaults: defaults)
         XCTAssertTrue(first.restoreKeepAwakePreference())
         XCTAssertFalse(first.getCurrentStates().isKeepAwakeActive, "A fresh install remains disabled")
@@ -43,14 +39,14 @@ final class SwitchManagerTests: XCTestCase {
         first.releaseKeepAwake()
         XCTAssertTrue(defaults.bool(forKey: SwitchManager.keepAwakePreferenceKey), "Exit must preserve the enabled preference")
 
-        let relaunched = SwitchManager(defaults: UserDefaults(suiteName: suite)!)
+        let relaunched = SwitchManager(defaults: defaults)
         XCTAssertTrue(relaunched.restoreKeepAwakePreference())
         XCTAssertTrue(relaunched.getCurrentStates().isKeepAwakeActive)
         XCTAssertTrue(relaunched.restoreKeepAwakePreference(), "Restoring twice is idempotent")
         XCTAssertFalse(relaunched.toggleKeepAwake())
         XCTAssertFalse(defaults.bool(forKey: SwitchManager.keepAwakePreferenceKey))
 
-        let afterSwitchOff = SwitchManager(defaults: UserDefaults(suiteName: suite)!)
+        let afterSwitchOff = SwitchManager(defaults: defaults)
         XCTAssertTrue(afterSwitchOff.restoreKeepAwakePreference())
         XCTAssertFalse(afterSwitchOff.getCurrentStates().isKeepAwakeActive)
     }
@@ -91,10 +87,7 @@ private final class FakeFinder: FinderControlling, @unchecked Sendable {
 
 final class SwitchManagerFinderTests: XCTestCase {
     private func manager(_ finder: FakeFinder) -> SwitchManager {
-        let suite = "AetherSwitch.FinderTest.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        return SwitchManager(defaults: defaults, finder: finder)
+        SwitchManager(defaults: InMemoryUserDefaults(), finder: finder)
     }
 
     func testTogglesWriteTheRightPreferenceAndReturnTheNewState() {

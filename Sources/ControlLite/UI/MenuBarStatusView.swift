@@ -7,13 +7,12 @@ final class MenuBarStatusView: NSView {
     private var rasterColumns: Set<MenuBarMetric>?
     private var dirtyColumns = Set<MenuBarMetric>()
     private var rasterCache: (width: Int, height: Int, scale: CGFloat, context: CGContext)?
-    private var cachedLayerImage: CGImage?
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         guard let layer else { return }
         let scale = window?.backingScaleFactor ?? 2
         let width = Int(ceil(bounds.width * scale)), height = Int(ceil(bounds.height * scale))
-        guard width > 0, height > 0 else { cachedLayerImage = nil; layer.contents = nil; return }
+        guard width > 0, height > 0 else { layer.contents = nil; return }
         let context: CGContext
         let full: Bool
         if let cache = rasterCache, cache.width == width, cache.height == height, cache.scale == scale {
@@ -26,7 +25,7 @@ final class MenuBarStatusView: NSView {
             guard let space = window?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
                   let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                          space: space, bitmapInfo: bitmapInfo)
-            else { cachedLayerImage = nil; layer.contents = nil; return }
+            else { layer.contents = nil; return }
             bitmap.scaleBy(x: scale, y: scale)
             rasterCache = (width, height, scale, bitmap)
             context = bitmap
@@ -49,21 +48,19 @@ final class MenuBarStatusView: NSView {
         dirtyColumns.removeAll(keepingCapacity: true)
         context.restoreGState()
         NSGraphicsContext.restoreGraphicsState()
+        // 先清空旧图层内容，避免新旧图像句柄并存触发 Copy-On-Write 脏页。
+        layer.contents = nil
         layer.contentsScale = scale
-        let image = context.makeImage()
-        cachedLayerImage = image
-        layer.contents = image
+        layer.contents = context.makeImage()
     }
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         rasterCache = nil
-        cachedLayerImage = nil
         needsDisplay = true
     }
 
     func releaseRasterCache() {
         rasterCache = nil
-        cachedLayerImage = nil
         cachedLayout = nil
         dirtyColumns.removeAll(keepingCapacity: false)
         layer?.contents = nil
@@ -80,7 +77,7 @@ final class MenuBarStatusView: NSView {
                 let old = Self.percent(for: metric, metrics: oldValue).map { $0.rounded() >= 100 } ?? false
                 let new = Self.percent(for: metric, metrics: metrics).map { $0.rounded() >= 100 } ?? false
                 return old != new
-            }) { rasterCache = nil; cachedLayerImage = nil; needsDisplay = true; return }
+            }) { rasterCache = nil; needsDisplay = true; return }
             var offset = 0
             let canDirectUpdate = rasterCache != nil && window != nil && layer != nil
             for (metric, x, width) in frames(height: bounds.height) {
@@ -99,8 +96,8 @@ final class MenuBarStatusView: NSView {
             }
         }
     }
-    var visible: Set<MenuBarMetric> = Set(MenuBarMetric.allCases) { didSet { if oldValue != visible { rasterCache = nil; cachedLayerImage = nil; needsDisplay = true } } }
-    var preferences = MenuBarPreferences() { didSet { if oldValue != preferences { rasterCache = nil; cachedLayerImage = nil; needsDisplay = true } } }
+    var visible: Set<MenuBarMetric> = Set(MenuBarMetric.allCases) { didSet { if oldValue != visible { rasterCache = nil; needsDisplay = true } } }
+    var preferences = MenuBarPreferences() { didSet { if oldValue != preferences { rasterCache = nil; needsDisplay = true } } }
 
     private var cachedLayout: (visible: Set<MenuBarMetric>, preferences: MenuBarPreferences, height: CGFloat, threeDigits: Set<MenuBarMetric>, frames: [(MenuBarMetric, CGFloat, CGFloat)])?
     private func frames(height: CGFloat) -> [(MenuBarMetric, CGFloat, CGFloat)] {
@@ -121,7 +118,7 @@ final class MenuBarStatusView: NSView {
                         String(metrics.netDownloadBytesSec >= 1024), String(metrics.netUploadBytesSec >= 1024)]
             }
             let percent = Self.percent(for: metric, metrics: metrics)
-            let value = percent.map { preferences[metric].widget == .mini ? String(Int($0.rounded(.toNearestOrEven))) : String($0) } ?? "unavailable"
+            let value = percent.map { String(Int($0.rounded(.toNearestOrEven))) } ?? "unavailable"
             let color = preferences[metric].color
             let colorKey = color == .pressure ? String(metrics.ramPressureCode ?? -1)
                 : color == .utilization ? String(percent.map {
@@ -232,7 +229,7 @@ final class MenuBarStatusView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); rasterCache = nil; cachedLayerImage = nil; needsDisplay = true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); rasterCache = nil; needsDisplay = true }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
@@ -258,10 +255,6 @@ final class MenuBarStatusView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if !rasterizingLayer, dirtyColumns.isEmpty, let cachedLayerImage, let ctx = NSGraphicsContext.current?.cgContext {
-            ctx.draw(cachedLayerImage, in: bounds)
-            return
-        }
         autoreleasepool {
             let frames = frames(height: bounds.height)
             guard !frames.isEmpty else {

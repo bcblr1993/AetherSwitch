@@ -304,12 +304,14 @@ actor SystemBrightnessHardware: BrightnessHardware {
         let online = onlineIDs()
         let recovering = previousTargets.keys.filter { power.hasRecovery($0) }
         let ids = Array(Set(online + recovering)).sorted { CGDisplayIsBuiltin($0) > CGDisplayIsBuiltin($1) }
-        blackout.reconcile(online: online)
+        blackout.reconcile(online: online, preserving: Set(recovering))
         let endpoints = externalEndpoints()
         let displays = ids.map { id in
             let key = online.contains(id) ? identity(id) : previousTargets[id]!.identity
             let isBuiltIn = CGDisplayIsBuiltin(id) != 0
-            let name = isBuiltIn ? "内置屏幕" : endpoints.first(where: { $0.identity == key })?.name ?? "外接屏幕 \(id)"
+            let name = isBuiltIn
+                ? L10n.string("brightness.builtin_display")
+                : endpoints.first(where: { $0.identity == key })?.name ?? L10n.format("brightness.external_display_format", id)
             if let value = nativeControl.read(id) {
                 targets[id] = Target(identity: key, endpoint: nil)
                 return BrightnessDisplay(id: id, name: name, control: .native, value: value, isBuiltIn: isBuiltIn)
@@ -318,12 +320,12 @@ actor SystemBrightnessHardware: BrightnessHardware {
             // guess by enumeration order (two identical serial-less screens are ambiguous).
             let matching = endpoints.filter { $0.identity == key }
             guard (online.contains(id) ? BrightnessDDC.uniquelyMatches(key, displays: online.map(identity), endpoints: endpoints.map(\.identity)) : matching.count == 1) else {
-                return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: "无法识别亮度接口，请检查 DDC/CI 与连接方式", isBuiltIn: isBuiltIn)
+                return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: L10n.string("brightness.error.no_interface"), isBuiltIn: isBuiltIn)
             }
             let endpoint = matching[0]
             targets[id] = Target(identity: key, endpoint: endpoint)
             guard !recoverPower || power.recoverPreviousSession(id, link: powerLink(endpoint)) else {
-                return BrightnessDisplay(id: id, name: name, control: .ddc, value: 0, issue: "无法恢复外屏背光，请调高亮度重试", isBuiltIn: isBuiltIn)
+                return BrightnessDisplay(id: id, name: name, control: .ddc, value: 0, issue: L10n.string("brightness.error.restore_backlight"), isBuiltIn: isBuiltIn)
             }
             // Some monitors stop replying to brightness reads while in DPMS Off.
             // Keep the owned screen controllable so the slider can wake it up.
@@ -333,7 +335,7 @@ actor SystemBrightnessHardware: BrightnessHardware {
                 return previous
             }
             guard let reading = readBrightness(endpoint) else {
-                return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: "亮度不可读，请开启显示器的 DDC/CI", isBuiltIn: isBuiltIn)
+                return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: L10n.string("brightness.error.ddc_unreadable"), isBuiltIn: isBuiltIn)
             }
             let hardwareValue = Double(reading.current) / Double(reading.maximum)
             let software = blackout.dimmingFactor(id)
@@ -395,25 +397,25 @@ actor SystemBrightnessHardware: BrightnessHardware {
             let id = original.id
             guard let target = targets[display.id],
                   (CGDisplayIsOnline(display.id) != 0 && identity(display.id) == target.identity) || power.hasRecovery(display.id) else {
-                display.issue = "显示器已断开，请刷新"; result[index] = display; continue
+                display.issue = L10n.string("brightness.error.disconnected"); result[index] = display; continue
             }
             let value = min(1, max(0, useLiveTarget ? requests.withLock { $0[id] ?? requested } : requested))
             guard target.endpoint != nil else {
                 let success = nativeControl.set(value, on: display.id, animated: animated)
                 display.value = nativeControl.read(display.id)
-                display.issue = success ? nil : "系统亮度设置失败"
+                display.issue = success ? nil : L10n.string("brightness.error.system_failed")
                 result[index] = display
                 continue
             }
             if value > 0 || !power.enabled {
                 guard power.restore(display.id) else {
-                    display.issue = "无法恢复外屏背光，请调高亮度重试"; result[index] = display; continue
+                    display.issue = L10n.string("brightness.error.restore_backlight"); result[index] = display; continue
                 }
             }
             var runtime = runtimes.withLock { $0[id] }
             if runtime == nil || runtime!.isStopped || runtime!.writer.failed || runtime!.fade.failed || runtime!.identity != target.identity || original.isBacklightOff {
                 guard let current = freshEndpoint(target.identity), let reading = readBrightness(current) else {
-                    display.issue = "无法重新连接亮度接口"; result[index] = display; continue
+                    display.issue = L10n.string("brightness.error.reconnect_failed"); result[index] = display; continue
                 }
                 guard cancellation.withLock({ $0 == revision }) else { break }
                 targets[display.id] = Target(identity: target.identity, endpoint: current)
@@ -426,7 +428,7 @@ actor SystemBrightnessHardware: BrightnessHardware {
             guard let runtime else { continue }
             let latest = min(1, max(0, useLiveTarget ? requests.withLock { $0[id] ?? value } : value))
             guard runtime.fade.retarget(latest, animated: animated) else {
-                display.issue = "无法软件调暗，请检查 HDR 或色彩设置"; result[index] = display; continue
+                display.issue = L10n.string("brightness.error.software_dim_failed"); result[index] = display; continue
             }
             prepared[index] = runtime
         }
@@ -436,7 +438,7 @@ actor SystemBrightnessHardware: BrightnessHardware {
             var display = result[index]
             let id = display.id
             guard CGDisplayIsOnline(display.id) != 0, identity(display.id) == runtime.identity else {
-                display.issue = "显示器已断开，请刷新"; result[index] = display; continue
+                display.issue = L10n.string("brightness.error.disconnected"); result[index] = display; continue
             }
             let intended = runtime.fade.target
             let expectedRaw = BrightnessDDC.rawValue(BrightnessScale.components(intended).hardware, maximum: runtime.maximum)
@@ -458,10 +460,10 @@ actor SystemBrightnessHardware: BrightnessHardware {
                 targets[display.id] = Target(identity: runtime.identity, endpoint: fresh)
                 display.hardwareValue = Double(reading.current) / Double(reading.maximum)
                 let raw = BrightnessDDC.rawValue(BrightnessScale.components(intended).hardware, maximum: reading.maximum)
-                display.issue = !runtime.isRunning && abs(Int(reading.current) - Int(raw)) > 1 ? "显示器未接受亮度设置，请检查 HDR 或图像模式" : nil
-            } else { display.issue = "亮度设置失败，请检查 DDC/CI 与连接" }
-            if runtime.fade.failed { display.issue = "无法软件调暗，请检查 HDR 或色彩设置" }
-            if runtime.writer.failed { display.issue = "亮度设置失败，请检查 DDC/CI 与连接" }
+                display.issue = !runtime.isRunning && abs(Int(reading.current) - Int(raw)) > 1 ? L10n.string("brightness.error.ddc_rejected") : nil
+            } else { display.issue = L10n.string("brightness.error.ddc_write_failed") }
+            if runtime.fade.failed { display.issue = L10n.string("brightness.error.software_dim_failed") }
+            if runtime.writer.failed { display.issue = L10n.string("brightness.error.ddc_write_failed") }
             let latest = useLiveTarget ? requests.withLock { $0[id] ?? intended } : intended
             if intended == 0, latest == 0, !runtime.isRunning, display.issue == nil,
                power.enabled, power.canTurnOff(runtime.identity), let fresh = freshEndpoint(runtime.identity) {
@@ -471,7 +473,7 @@ actor SystemBrightnessHardware: BrightnessHardware {
             display.isSoftwareBlackout = display.softwareDimming == 0
             display.isBacklightOff = power.isOff(display.id)
             if display.isBacklightOff { display.issue = nil }
-            else if latest == 0, power.hasRecovery(display.id) { display.issue = "无法确认背光状态 · 调高亮度恢复" }
+            else if latest == 0, power.hasRecovery(display.id) { display.issue = L10n.string("brightness.error.backlight_unconfirmed") }
             display.value = display.isBacklightOff ? 0 : BrightnessScale.combined(hardware: display.hardwareValue ?? 0, software: display.softwareDimming)
             lastExternal[display.id] = display
             result[index] = display

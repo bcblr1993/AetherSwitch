@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-02 (Build 2026120201)
+
+### Fixed
+- **内核句柄、电源断言与并发竞态彻底加固**：修复 `AccessoryBatteryMonitor` 中 IOKit 迭代器遍历悬挂与同型号外设多部件（AirPods 左/右/充电盒）去重吞并缺陷；将 `SystemPowerSourceMonitor` 全生命周期（start/stop/回调/RunLoop Source）串行化到主队列并引入代际校验彻底消除 UAF 与泄漏；修复 `Finder` 重启完成信号未等待导致的过早超时误报、深色模式锁并发、`IOPMAssertionCreateWithName` 失败未回退 UI 状态、磁盘卷临时卸载丢失 `preferredDiskPath`、非磁盘标签页漏填真实卷名、`GetSystemSnapshotIntent` 泄露硬件句柄与主线程卡顿，以及多屏滑条与系统亮度键渐变并发互相覆盖、`DPMS` 恢复丢失外部伽马 LUT 曲线及单屏 0 亮度误触发全屏关闭背光等问题。
+- **物理计量、时间调度与低电量保护一致性**：修正 `IOReport` 能量通道 `"μj"` 换算系数（`1e6`）及 GPU/ANE 低负载 `0.0W` 显示；为 `AdaptiveSamplingPolicy` 补齐 `isStopped` 锁保护；将定时常亮倒计时从单调时钟改为挂钟墙时 `DispatchWallTime` 并适配睡眠唤醒重排；默认开启低电量（≤ 20%）自动释放保护且不因修改保护设置而重置剩余倒计时，仅无限期常亮随重启持久保存；退出应用 / `prepareForClose` 前同步释放图像缓存并不再重复重绘。
+- **全面中英双语本地化与 AppIntents 打包集成**：补全核心热状态/温度描述、运行时间、系统亮度与错误提示、开机自启动状态、更新文案、详情表头及快捷指令（`EnableKeepAwakeIntent` / `TogglePresentationModeIntent` / `GetSystemSnapshotIntent`）双语本地化并打包 `{en,zh-Hans}.lproj/InfoPlist.strings`；在 `scripts/build_app.sh` 自动编译并校验 `Metadata.appintents/extract.actionsdata` 与带引号签名身份、强制要求 DMG 公证签名；补齐应用极简主菜单（恢复 `⌘W` / `⌘Q` 等标准快捷键）。
+- **多屏抽屉布局、截断、CoW 内存峰值与无障碍体验**：多显示器超 3 屏时「分屏微调」抽屉内嵌受高度约束的 `NSScrollView` 防止挤出或裁切登录自启开关与底栏；去除 `MenuBarStatusView` 大尺寸图像复制缓冲并按 1% 量化 `.bar`/`.pie` 渲染键值以压低 CoW 内存峰值；收窄弹窗标签（如 `Home`/`RAM`/`Net`/`Batt`）及详情/设置页列宽确保 `253pt`–`270pt` 下中英文零截断，并同步刷新设置窗口背景刷新率选择与 VoiceOver 自定义动作、焦点恢复。
+
+### Changed
+- **全量测试纯内存零污染隔离**：所有测试改用 `InMemoryUserDefaults` 与自清理临时目录，彻底清除 `~/Library/Preferences/` 游离测试 `.plist` 与 `/tmp` 残留png，移除废弃 `BrightnessTransition` 死代码夹具与 `Thread.sleep`/`usleep`/高 PID 竞态。
+- **构建、图标与 CI 门禁强化**：`generate_icon.swift` 支持矩形画布、空白图非零报错、任意透明 PNG 无损重缩放、流干 `stderr` 及原生 `zlib` 9 级自适应过滤无损 PNG 优化；`--acceptance-cycle` 与 `verify_popover_memory.py` / `verify_login_item.py` 扩展支持 `about`、`drawer` 及中英文双语验证；强化 `sync_to_website.sh`、`generate_appcast.sh`、`preflight_check.sh`、`monitor_endurance.sh` 与 GitHub Actions 工作流校验。
+
 ## [1.12.1] - 2026-11-24 (Build 2026112402)
 
 ### Changed

@@ -10,24 +10,28 @@ public struct AetherSwitchIntentEnvironment: Sendable {
     public var isDesktopHidden: @Sendable () -> Bool
     public var setDesktopHidden: @Sendable (_ hidden: Bool) -> Bool
     public var sampleSystemMetrics: @Sendable () -> SystemMetrics
+    public var onStateChanged: (@Sendable @MainActor () -> Void)?
 
     public init(
         setKeepAwake: @escaping @Sendable (_ enabled: Bool, _ duration: KeepAwakeDuration, _ lowBatteryAutoRelease: Bool) -> KeepAwakeStatus,
         isKeepAwakeActive: @escaping @Sendable () -> Bool,
         isDesktopHidden: @escaping @Sendable () -> Bool,
         setDesktopHidden: @escaping @Sendable (_ hidden: Bool) -> Bool,
-        sampleSystemMetrics: @escaping @Sendable () -> SystemMetrics
+        sampleSystemMetrics: @escaping @Sendable () -> SystemMetrics,
+        onStateChanged: (@Sendable @MainActor () -> Void)? = nil
     ) {
         self.setKeepAwake = setKeepAwake
         self.isKeepAwakeActive = isKeepAwakeActive
         self.isDesktopHidden = isDesktopHidden
         self.setDesktopHidden = setDesktopHidden
         self.sampleSystemMetrics = sampleSystemMetrics
+        self.onStateChanged = onStateChanged
     }
 
     public static func from(
         switchManager: SwitchManager,
-        metricsProvider: @escaping @Sendable () -> SystemMetrics
+        metricsProvider: @escaping @Sendable () -> SystemMetrics,
+        onStateChanged: (@Sendable @MainActor () -> Void)? = nil
     ) -> AetherSwitchIntentEnvironment {
         AetherSwitchIntentEnvironment(
             setKeepAwake: { enabled, duration, lowBatteryAutoRelease in
@@ -41,7 +45,8 @@ public struct AetherSwitchIntentEnvironment: Sendable {
             isKeepAwakeActive: { switchManager.isKeepAwakeActive() },
             isDesktopHidden: { switchManager.getCurrentStates().isDesktopHidden },
             setDesktopHidden: { hidden in switchManager.setDesktopHidden(hidden) },
-            sampleSystemMetrics: metricsProvider
+            sampleSystemMetrics: metricsProvider,
+            onStateChanged: onStateChanged
         )
     }
 
@@ -49,12 +54,10 @@ public struct AetherSwitchIntentEnvironment: Sendable {
         from(
             switchManager: .shared,
             metricsProvider: {
-                SystemMonitor.shared.sample(
-                    fullMetrics: false,
-                    activeTab: "overview",
-                    includeProcesses: false,
-                    visibleMetrics: Set(MenuBarMetric.allCases)
-                )
+                SystemMonitor.shared.sampleIntentSnapshot()
+            },
+            onStateChanged: { @MainActor in
+                AppState.shared.syncFromSwitchManagerForIntent()
             }
         )
     }
@@ -90,13 +93,13 @@ public enum KeepAwakeDurationAppEnum: String, AppEnum, CaseIterable, Sendable {
     case hours1
     case hours2
 
-    public static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "常亮持续时长")
+    public static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Keep Awake Duration")
 
     public static let caseDisplayRepresentations: [KeepAwakeDurationAppEnum: DisplayRepresentation] = [
-        .indefinite: DisplayRepresentation(title: "无限期"),
-        .minutes30: DisplayRepresentation(title: "30 分钟"),
-        .hours1: DisplayRepresentation(title: "1 小时"),
-        .hours2: DisplayRepresentation(title: "2 小时")
+        .indefinite: DisplayRepresentation(title: "Indefinitely"),
+        .minutes30: DisplayRepresentation(title: "30 Minutes"),
+        .hours1: DisplayRepresentation(title: "1 Hour"),
+        .hours2: DisplayRepresentation(title: "2 Hours")
     ]
 
     public var coreDuration: KeepAwakeDuration {
@@ -119,10 +122,10 @@ public enum KeepAwakeDurationAppEnum: String, AppEnum, CaseIterable, Sendable {
 
     var summaryLabel: String {
         switch self {
-        case .indefinite: return "无限期"
-        case .minutes30: return "30 分钟"
-        case .hours1: return "1 小时"
-        case .hours2: return "2 小时"
+        case .indefinite: return L10n.string("keep_awake.duration.indefinite")
+        case .minutes30: return L10n.string("keep_awake.duration.30m")
+        case .hours1: return L10n.string("keep_awake.duration.1h")
+        case .hours2: return L10n.string("keep_awake.duration.2h")
         }
     }
 }
@@ -131,14 +134,14 @@ public enum KeepAwakeDurationAppEnum: String, AppEnum, CaseIterable, Sendable {
 
 /// 开启限时防休眠常亮（交由内核 `IOPMAssertion` 超时与电源事件守护，零应用内轮询）。
 public struct EnableKeepAwakeIntent: AppIntent, Sendable {
-    public static let title: LocalizedStringResource = "开启屏幕常亮"
-    public static let description = IntentDescription("防止显示器自动休眠，支持设定持续时长与低电量自动释放。")
+    public static let title: LocalizedStringResource = "Keep Screen Awake"
+    public static let description = IntentDescription("Prevent display sleep with optional duration and low-battery auto-release.")
     public static let openAppWhenRun: Bool = false
 
-    @Parameter(title: "持续时长", default: .indefinite)
+    @Parameter(title: "Duration", default: .indefinite)
     public var duration: KeepAwakeDurationAppEnum
 
-    @Parameter(title: "低电量自动释放", default: true)
+    @Parameter(title: "Low-Battery Auto-Release", default: true)
     public var lowBatteryAutoRelease: Bool
 
     public init() {}
@@ -154,14 +157,16 @@ public struct EnableKeepAwakeIntent: AppIntent, Sendable {
     public func execute(using environment: AetherSwitchIntentEnvironment) -> String {
         let status = environment.setKeepAwake(true, duration.coreDuration, lowBatteryAutoRelease)
         if status.isActive {
-            let guardText = status.lowBatteryAutoRelease ? "已开启低电量自动释放" : "已关闭低电量自动释放"
-            return "已开启屏幕常亮（\(duration.summaryLabel)，\(guardText)）"
+            let guardText = L10n.string(status.lowBatteryAutoRelease ? "intent.keep_awake.guard_on" : "intent.keep_awake.guard_off")
+            return L10n.format("intent.keep_awake.success_format", duration.summaryLabel, guardText)
         }
-        return "开启屏幕常亮失败"
+        return L10n.string("intent.keep_awake.failed")
     }
 
     public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let message = execute(using: AetherSwitchIntentEnvironment.current)
+        let env = AetherSwitchIntentEnvironment.current
+        let message = execute(using: env)
+        await env.onStateChanged?()
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
     }
 }
@@ -170,11 +175,11 @@ public struct EnableKeepAwakeIntent: AppIntent, Sendable {
 
 /// 切换演示模式：原子联动「隐藏桌面图标 + 防休眠常亮」。
 public struct TogglePresentationModeIntent: AppIntent, Sendable {
-    public static let title: LocalizedStringResource = "切换演示模式"
-    public static let description = IntentDescription("一键联动隐藏桌面图标与防休眠常亮；留空参数则自动切换当前状态。")
+    public static let title: LocalizedStringResource = "Toggle Presentation Mode"
+    public static let description = IntentDescription("Hide desktop icons and enable Keep Awake together; leave empty to toggle.")
     public static let openAppWhenRun: Bool = false
 
-    @Parameter(title: "启用演示模式")
+    @Parameter(title: "Enable Presentation Mode")
     public var enabled: Bool?
 
     public init() {}
@@ -199,21 +204,41 @@ public struct TogglePresentationModeIntent: AppIntent, Sendable {
             keepAwakeActive = keepStatus.isActive
         }
 
+        let stateOn = L10n.string("intent.state.on")
+        let stateOff = L10n.string("intent.state.off")
+        let stateRestored = L10n.string("intent.state.restored")
+        let stateReleased = L10n.string("intent.state.released")
+
         if targetEnabled {
             if desktopHidden && keepAwakeActive {
-                return "演示模式已开启（已隐藏桌面图标并开启屏幕常亮）"
+                return L10n.string("intent.presentation.enabled")
             }
-            return "演示模式部分开启（隐藏桌面：\(desktopHidden ? "已开启" : "未开启")，屏幕常亮：\(keepAwakeActive ? "已开启" : "未开启")）"
+            return L10n.format(
+                "intent.presentation.partial_format",
+                desktopHidden ? stateOn : stateOff,
+                keepAwakeActive ? stateOn : stateOff
+            )
         } else {
             if !desktopHidden && !keepAwakeActive {
-                return "演示模式已关闭（已恢复桌面图标并释放屏幕常亮）"
+                return L10n.string("intent.presentation.disabled")
             }
-            return "演示模式关闭未完全生效（隐藏桌面：\(desktopHidden ? "已开启" : "已恢复")，屏幕常亮：\(keepAwakeActive ? "已开启" : "已释放")）"
+            return L10n.format(
+                "intent.presentation.disable_partial_format",
+                desktopHidden ? stateOn : stateRestored,
+                keepAwakeActive ? stateOn : stateReleased
+            )
         }
     }
 
     public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let message = execute(using: AetherSwitchIntentEnvironment.current)
+        let env = AetherSwitchIntentEnvironment.current
+        let message = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = self.execute(using: env)
+                continuation.resume(returning: result)
+            }
+        }
+        await env.onStateChanged?()
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
     }
 }
@@ -222,8 +247,8 @@ public struct TogglePresentationModeIntent: AppIntent, Sendable {
 
 /// 读取当前系统状态快照并返回结构化摘要文本，供快捷指令与 Spotlight 流转。
 public struct GetSystemSnapshotIntent: AppIntent, Sendable {
-    public static let title: LocalizedStringResource = "获取系统状态快照"
-    public static let description = IntentDescription("快速采样 CPU、GPU、内存、磁盘、网络与温度状态并返回结构化摘要。")
+    public static let title: LocalizedStringResource = "Get System Snapshot"
+    public static let description = IntentDescription("Sample CPU, GPU, memory, disk, network, and thermal status as a summary.")
     public static let openAppWhenRun: Bool = false
 
     public init() {}
@@ -238,10 +263,11 @@ public struct GetSystemSnapshotIntent: AppIntent, Sendable {
         segments.append(String(format: "Disk: %d%% (%.0f/%.0f GB)", metrics.diskPercent, metrics.diskUsedGB, metrics.diskTotalGB))
         segments.append("Net: ↓\(metrics.downloadSpeedFormatted)/s ↑\(metrics.uploadSpeedFormatted)/s")
         if let temp = metrics.cpuTemperature, temp.isFinite {
-            segments.append(String(format: "Temp: %.0f°C (%@)", temp.rounded(), metrics.thermalStateLevel))
+            let localizedThermal = L10n.localizeCoreStatus(metrics.thermalStateLevel)
+            segments.append(String(format: "Temp: %.0f°C (%@)", temp.rounded(), localizedThermal))
         }
         if metrics.battery.available, let pct = metrics.battery.percentage {
-            let powerSuffix = metrics.battery.charging ? " 充电中" : ""
+            let powerSuffix = metrics.battery.charging ? L10n.string("intent.snapshot.charging") : ""
             segments.append("Battery: \(pct)%\(powerSuffix)")
         }
         return segments.joined(separator: " | ")
@@ -253,7 +279,12 @@ public struct GetSystemSnapshotIntent: AppIntent, Sendable {
     }
 
     public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let summary = execute(using: AetherSwitchIntentEnvironment.current)
+        let env = AetherSwitchIntentEnvironment.current
+        let summary = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: self.execute(using: env))
+            }
+        }
         return .result(value: summary, dialog: IntentDialog(stringLiteral: summary))
     }
 }
@@ -266,28 +297,28 @@ public struct AetherSwitchShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: EnableKeepAwakeIntent(),
             phrases: [
-                "在 \(.applicationName) 中开启屏幕常亮",
-                "Keep screen awake with \(.applicationName)"
+                "Keep screen awake with \(.applicationName)",
+                "Enable Keep Awake in \(.applicationName)"
             ],
-            shortTitle: "开启屏幕常亮",
+            shortTitle: "Keep Screen Awake",
             systemImageName: "cup.and.saucer.fill"
         )
         AppShortcut(
             intent: TogglePresentationModeIntent(),
             phrases: [
-                "在 \(.applicationName) 中切换演示模式",
-                "Toggle presentation mode in \(.applicationName)"
+                "Toggle presentation mode in \(.applicationName)",
+                "Presentation mode in \(.applicationName)"
             ],
-            shortTitle: "切换演示模式",
+            shortTitle: "Toggle Presentation Mode",
             systemImageName: "rectangle.on.rectangle.angled"
         )
         AppShortcut(
             intent: GetSystemSnapshotIntent(),
             phrases: [
-                "获取 \(.applicationName) 系统状态快照",
-                "Get system snapshot from \(.applicationName)"
+                "Get system snapshot from \(.applicationName)",
+                "System snapshot in \(.applicationName)"
             ],
-            shortTitle: "系统状态快照",
+            shortTitle: "System Snapshot",
             systemImageName: "gauge.with.dots.needle.67percent"
         )
     }

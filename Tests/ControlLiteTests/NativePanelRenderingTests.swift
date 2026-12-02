@@ -14,7 +14,6 @@ private actor RenderingBrightnessHardware: BrightnessHardware {
 /// 详情页图表若交给 AppKit 异步绘制，会建立 IOSurface/Metal 资源并把内存峰值推高约 12MB。
 final class NativePanelRenderingTests: XCTestCase {
     private var snapshotDirectory: URL!
-    private var suiteName: String!
     private var isolatedDefaults: UserDefaults!
 
     override func setUpWithError() throws {
@@ -22,8 +21,7 @@ final class NativePanelRenderingTests: XCTestCase {
             .appendingPathComponent("aetherswitch-panel-rendering-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
 
-        suiteName = "com.aethernative.aetherswitch.rendering.\(UUID().uuidString)"
-        isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        isolatedDefaults = InMemoryUserDefaults()
     }
 
     override func tearDownWithError() throws {
@@ -31,11 +29,7 @@ final class NativePanelRenderingTests: XCTestCase {
             try? FileManager.default.removeItem(at: snapshotDirectory)
         }
         snapshotDirectory = nil
-        if let suiteName {
-            isolatedDefaults?.removePersistentDomain(forName: suiteName)
-        }
         isolatedDefaults = nil
-        suiteName = nil
     }
 
     @MainActor

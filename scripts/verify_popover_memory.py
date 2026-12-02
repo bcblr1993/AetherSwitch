@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise the real popover + menu-bar settings window and enforce peak footprint."""
+"""Exercise the real popover + about + drawer + menu-bar settings window and enforce peak footprint."""
 
+import argparse
 import json
 import os
 import pathlib
@@ -11,7 +12,7 @@ import tempfile
 import time
 
 
-TABS = ["overview", "cpu", "gpu", "ram", "disk", "network", "battery", "overview"]
+TABS = ["overview", "cpu", "gpu", "ram", "disk", "network", "battery", "about", "drawer", "overview"]
 
 
 def memory_mb(value: str, unit: str) -> float:
@@ -51,39 +52,55 @@ def parse_jsonl(path: pathlib.Path) -> list[dict]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: verify_popover_memory.py /absolute/path/to/AetherSwitch", file=sys.stderr)
-        return 2
-    executable = pathlib.Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser(
+        description="Exercise the real popover + menu-bar settings window and enforce peak footprint."
+    )
+    parser.add_argument("executable", help="Absolute path to AetherSwitch executable")
+    parser.add_argument(
+        "--lang",
+        default=None,
+        help="Optional AppleLanguages override (e.g. en or zh-Hans)",
+    )
+    args = parser.parse_args()
+
+    executable = pathlib.Path(args.executable).resolve()
     if not executable.is_file():
         print(f"app executable not found: {executable}", file=sys.stderr)
         return 2
     limit = float(os.environ.get("AETHERSWITCH_FOOTPRINT_LIMIT_MB", "50"))
+    tab_interval = float(os.environ.get("AETHERSWITCH_ACCEPTANCE_TAB_INTERVAL", "2.0"))
     with tempfile.TemporaryDirectory(prefix="aetherswitch-ui-gate-") as directory:
         temp_dir = pathlib.Path(directory)
         log = temp_dir / "tabs.jsonl"
+        post_close_json = temp_dir / "post-close.json"
         stdout_path = temp_dir / "app-stdout.log"
         stderr_path = temp_dir / "app-stderr.log"
         environment = os.environ.copy()
         environment.update(
             AETHERSWITCH_ACCEPTANCE_LOG=str(log),
+            AETHERSWITCH_ACCEPTANCE_POST_CLOSE_JSON=str(post_close_json),
             AETHERSWITCH_ACCEPTANCE_TABS=",".join(TABS),
-            AETHERSWITCH_ACCEPTANCE_TAB_INTERVAL="3",
+            AETHERSWITCH_ACCEPTANCE_TAB_INTERVAL=str(tab_interval),
             AETHERSWITCH_ACCEPTANCE_MENU_BAR_SETTINGS="1",
             AETHERSWITCH_ACCEPTANCE_CLOSE_AFTER_CYCLE="1",
             AETHERSWITCH_RUNTIME_STATUS_DIR=str(temp_dir),
         )
+        cmd = [str(executable), "--acceptance-cycle"]
+        if args.lang:
+            cmd.extend(["-AppleLanguages", f"({args.lang})"])
         with stdout_path.open("w", encoding="utf-8") as stdout_file, stderr_path.open(
             "w", encoding="utf-8"
         ) as stderr_file:
             process = subprocess.Popen(
-                [str(executable), "--acceptance-cycle"],
+                cmd,
                 env=environment,
                 stdout=stdout_file,
                 stderr=stderr_file,
             )
             try:
-                deadline = time.monotonic() + 45
+                # Allow first-frame layout & Sparkle startup settle before waiting on tab cycle.
+                time.sleep(0.3)
+                deadline = time.monotonic() + max(60.0, len(TABS) * tab_interval + 25.0)
                 records: list[dict] = []
                 while time.monotonic() < deadline:
                     if process.poll() is not None:
@@ -99,24 +116,47 @@ def main() -> int:
                     raise RuntimeError(
                         f"UI exercise timed out after {len(records)}/{len(TABS)} tabs"
                     )
-                observed_tabs = [record.get("tab") for record in records]
-                if observed_tabs != TABS or not all(
-                    record.get("popoverShown") is True
-                    and record.get("height", 0) > 0
-                    and record.get("updaterRunning") is True
-                    and record.get("menuBarSettingsShown") is True
-                    for record in records
-                ):
-                    raise RuntimeError(
-                        f"popover, menuBarSettings, or initialized Sparkle failed on records: {records}"
-                    )
+                observed_steps = [record.get("step") or record.get("tab") for record in records]
+                if observed_steps != TABS:
+                    raise RuntimeError(f"step sequence mismatch: {observed_steps} != {TABS}")
+                for record in records:
+                    height = float(record.get("height", 0))
+                    footprint = float(record.get("footprintMB", -1))
+                    if (
+                        record.get("popoverShown") is not True
+                        or not (0 < height <= 800.5)
+                        or footprint <= 0
+                        or record.get("updaterRunning") is not True
+                        or record.get("menuBarSettingsShown") is not True
+                    ):
+                        raise RuntimeError(
+                            f"UI/Sparkle/height/footprint check failed on record: {record}"
+                        )
+                    if record.get("step") == "drawer":
+                        drawer_height = float(record.get("drawerHeight", 0))
+                        if record.get("drawerExercised") is not True or not (0 < drawer_height <= 800.5):
+                            raise RuntimeError(
+                                f"Brightness drawer verification failed on record: {record}"
+                            )
 
-                # Allow AETHERSWITCH_ACCEPTANCE_CLOSE_AFTER_CYCLE=1 teardown & pressure relief to finish.
-                time.sleep(0.6)
-                if process.poll() is not None:
-                    raise RuntimeError(
-                        f"app exited during post-cycle close (code {process.returncode})"
-                    )
+                # Wait for AETHERSWITCH_ACCEPTANCE_CLOSE_AFTER_CYCLE=1 post-close verification & relief.
+                close_deadline = time.monotonic() + 5.0
+                post_close_state = None
+                while time.monotonic() < close_deadline:
+                    if process.poll() is not None:
+                        raise RuntimeError(
+                            f"app exited during post-cycle close (code {process.returncode})"
+                        )
+                    if post_close_json.exists():
+                        try:
+                            post_close_state = json.loads(post_close_json.read_text(encoding="utf-8"))
+                            break
+                        except ValueError:
+                            pass
+                    time.sleep(0.1)
+                if not post_close_state or post_close_state.get("popoverOpen") is not False:
+                    raise RuntimeError(f"popover remained open after cycle: {post_close_state}")
+                time.sleep(0.5)
 
                 vmmap_proc = subprocess.run(
                     ["vmmap", "-summary", str(process.pid)],
@@ -142,13 +182,16 @@ def main() -> int:
                 effective_peak = max(peak, recorded_peak)
 
                 result = {
+                    "lang": args.lang or "system",
                     "limitMB": limit,
                     "sampledMaximumMB": round(sampled, 2),
                     "postCloseFootprintMB": round(post_close, 2),
                     "processPeakMB": round(effective_peak, 2),
-                    "tabs": observed_tabs,
+                    "steps": observed_steps,
                     "menuBarSettingsShown": True,
-                    "closedAfterCycle": True,
+                    "drawerExercised": True,
+                    "aboutExercised": True,
+                    "popoverOpenAfterClose": post_close_state.get("popoverOpen"),
                     "updaterRunning": True,
                     "passed": max(sampled, post_close, effective_peak) <= limit,
                 }

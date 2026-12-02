@@ -91,6 +91,20 @@ enum RuntimeAcceptance {
         return Double(peak ? UInt64(info.ledger_phys_footprint_peak) : info.phys_footprint) / 1_048_576
     }
 
+    @MainActor
+    static func findLoginItemSwitch(in root: NSView) -> NSSwitch? {
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let switches = descendants(root).compactMap { $0 as? NSSwitch }
+        if let identified = switches.first(where: { $0.accessibilityIdentifier() == "login_item_switch" }) {
+            return identified
+        }
+        let localized = L10n.string("login_item.title")
+        return switches.first(where: {
+            let label = $0.accessibilityLabel()
+            return label == localized || label == "开机自启动" || label == "Launch at Login"
+        })
+    }
+
     /// Exercise the same switch action as the user, then restore the original registration.
     @MainActor
     static func runLoginItemAcceptance() {
@@ -102,15 +116,12 @@ enum RuntimeAcceptance {
             manager.setEnabled(original.isEnabled)
             results["restored"] = manager.snapshot.status.rawValue
             let path = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_LOG"] ?? "/tmp/AetherSwitch-login-item.json"
-            if let data = try? JSONSerialization.data(withJSONObject: results, options: [.sortedKeys, .prettyPrinted]) {
-                try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
-            }
+            _ = writeStatusJSON(results, to: path)
             NSApp.terminate(nil)
         }
         guard original == .enabled || original == .disabled else { results["error"] = "Login item is unavailable or requires approval"; return }
         let controller = NativePanelController()
-        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-        guard let control = descendants(controller.view).compactMap({ $0 as? NSSwitch }).first(where: { $0.accessibilityLabel() == "开机自启动" }) else { results["error"] = "Login switch was not found"; return }
+        guard let control = findLoginItemSwitch(in: controller.view) else { results["error"] = "Login switch was not found"; return }
         for enabled in [true, false] {
             control.state = enabled ? .on : .off
             _ = control.target?.perform(control.action, with: control)

@@ -38,9 +38,10 @@ final class NativePanelController: NSViewController {
     private var viewportHeight: NSLayoutConstraint?
     private let maximumHeight: CGFloat
     private let tabNames = ["overview", "cpu", "gpu", "ram", "disk", "network", "battery"]
+    private let tabSegmentKeys = ["tab.overview.short", "tab.cpu", "tab.gpu", "tab.ram.short", "tab.disk", "tab.network.short", "tab.battery.short"]
     private let tabTitleKeys = ["tab.overview", "tab.cpu", "tab.gpu", "tab.ram", "tab.disk", "tab.network", "tab.battery"]
     private lazy var tabs = NSSegmentedControl(
-        labels: tabTitleKeys.map(L10n.string),
+        labels: tabSegmentKeys.map(L10n.string),
         trackingMode: .selectOne,
         target: nil,
         action: nil
@@ -147,8 +148,12 @@ final class NativePanelController: NSViewController {
         header.spacing = 6
         root.addArrangedSubview(header)
 
-        tabs.controlSize = .small
-        tabs.segmentDistribution = .fillEqually
+        tabs.controlSize = .mini
+        tabs.font = .systemFont(ofSize: L10n.currentLanguage == "en" ? 10.0 : 10.5, weight: .medium)
+        tabs.segmentDistribution = .fillProportionally
+        for (index, key) in tabTitleKeys.enumerated() {
+            tabs.setToolTip(L10n.string(key), forSegment: index)
+        }
         tabs.target = self
         tabs.action = #selector(selectTab)
         tabs.selectedSegment = state.showAbout ? -1 : tabNames.firstIndex(of: state.selectedTab) ?? 0
@@ -240,6 +245,7 @@ final class NativePanelController: NSViewController {
         loginItemSwitch.controlSize = .mini
         loginItemSwitch.target = self
         loginItemSwitch.action = #selector(toggleLoginItem(_:))
+        loginItemSwitch.setAccessibilityIdentifier("login_item_switch")
         loginItemSwitch.setAccessibilityLabel(L10n.string("login_item.title"))
         let loginRow = NSStackView(views: [label(L10n.string("login_item.title"), font: Palette.caption), spacer(), loginItemSwitch])
         root.addArrangedSubview(loginRow)
@@ -395,14 +401,14 @@ final class NativePanelController: NSViewController {
     /// 弹窗关闭前立即销毁分屏亮度抽屉并释放各卡片 Retina 位图，最大化回收内存峰值。
     func prepareForClose() {
         brightnessSection?.tearDownDrawer(notifyLayout: false)
-        detailVisual?.releaseBackingImage()
-        detailRows?.releaseBackingImage()
-        processRows?.releaseBackingImage()
-        for tile in metricTiles { tile.releaseBackingImage() }
-        networkTile?.releaseBackingImage()
-        systemStripTile?.releaseBackingImage()
-        processesTile?.releaseBackingImage()
-        for tile in switchTiles { tile.releaseBackingImage() }
+        detailVisual?.releaseBackingImage(markNeedsDisplay: false)
+        detailRows?.releaseBackingImage(markNeedsDisplay: false)
+        processRows?.releaseBackingImage(markNeedsDisplay: false)
+        for tile in metricTiles { tile.releaseBackingImage(markNeedsDisplay: false) }
+        networkTile?.releaseBackingImage(markNeedsDisplay: false)
+        systemStripTile?.releaseBackingImage(markNeedsDisplay: false)
+        processesTile?.releaseBackingImage(markNeedsDisplay: false)
+        for tile in switchTiles { tile.releaseBackingImage(markNeedsDisplay: false) }
     }
 
     // MARK: - 键盘快捷键分发（⌘1~7、⌘,、⌘R、⌘Q）
@@ -595,10 +601,15 @@ final class NativePanelController: NSViewController {
         ) { [weak self] in
             self?.state.selectedTab = "cpu"
         }
+        systemStrip.onPreferredHeightChange = { [weak self] in
+            self?.updatePreferredSize()
+        }
         systemStripTile = systemStrip
         content.addArrangedSubview(systemStrip)
         systemStrip.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
-        systemStrip.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let stripHeightConstraint = systemStrip.heightAnchor.constraint(equalToConstant: 28)
+        stripHeightConstraint.isActive = true
+        systemStrip.attachHeightConstraint(stripHeightConstraint)
 
         let processes = DashboardProcessesView(metrics: state.metrics) { [weak self] targetTab in
             self?.state.selectedTab = targetTab
@@ -649,6 +660,33 @@ final class NativePanelController: NSViewController {
         // 伸缩空白只吸收剩余高度，不参与内容高度计算。
         let visible = root.arrangedSubviews.filter { !$0.isHidden && $0 !== footerSpacer }
         if let scroll = contentScroll, let viewportHeight {
+            let fixedHeight = root.edgeInsets.top + root.edgeInsets.bottom
+                + visible.filter { $0 !== scroll && $0 !== brightnessSection }.reduce(0) { $0 + $1.fittingSize.height }
+                + CGFloat(max(0, visible.count - 1)) * root.spacing
+            if let brightnessSection, brightnessSection.isDrawerExpanded {
+                // 计算不含抽屉列表时其余固定控件的最低占用，为内容区与抽屉列表共同分配高度，严防底部按钮被裁切。
+                let previousMaxDrawerHeight = brightnessSection.maxDrawerListHeight
+                if previousMaxDrawerHeight == nil {
+                    // 先估测：若自然全展开 + content(>=120) 已超过 maximumHeight，或屏幕数量 > 3，启用抽屉限高滚动。
+                    let fullOther = fixedHeight + brightnessSection.fittingSize.height
+                    if fullOther + min(content.fittingSize.height, 140) > maximumHeight || state.displayBrightnessRows.count > 3 {
+                        let nonListBudget = fixedHeight + brightnessSection.estimatedCollapsedHeaderPlusFollowHeight()
+                        let avail = max(140, maximumHeight - nonListBudget)
+                        let drawerShare = min(max(64, floor(avail * 0.36)), 140)
+                        brightnessSection.maxDrawerListHeight = drawerShare
+                        view.layoutSubtreeIfNeeded()
+                    }
+                } else {
+                    let nonListBudget = fixedHeight + brightnessSection.estimatedCollapsedHeaderPlusFollowHeight()
+                    let avail = max(140, maximumHeight - nonListBudget)
+                    let drawerShare = min(max(64, floor(avail * 0.36)), 140)
+                    brightnessSection.maxDrawerListHeight = drawerShare
+                    view.layoutSubtreeIfNeeded()
+                }
+            } else if brightnessSection?.maxDrawerListHeight != nil {
+                brightnessSection?.maxDrawerListHeight = nil
+                view.layoutSubtreeIfNeeded()
+            }
             let otherHeight = root.edgeInsets.top + root.edgeInsets.bottom
                 + visible.filter { $0 !== scroll }.reduce(0) { $0 + $1.fittingSize.height }
                 + CGFloat(max(0, visible.count - 1)) * root.spacing

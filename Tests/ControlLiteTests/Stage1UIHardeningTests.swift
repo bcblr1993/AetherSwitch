@@ -44,21 +44,14 @@ private final class ReentrantResizeWindow: NSWindow {
 
 @MainActor
 final class Stage1UIHardeningTests: XCTestCase {
-    private var suiteName: String!
     private var isolatedDefaults: UserDefaults!
 
     override func setUp() async throws {
-        let name = "com.aethernative.aetherswitch.stage1ui.\(UUID().uuidString)"
-        suiteName = name
-        isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        isolatedDefaults = InMemoryUserDefaults()
     }
 
     override func tearDown() async throws {
-        if let suiteName {
-            isolatedDefaults?.removePersistentDomain(forName: suiteName)
-        }
         isolatedDefaults = nil
-        suiteName = nil
     }
 
     // MARK: - [P0-1] Main.swift MenuBar Height Guard, Reopen & Lazy Popover

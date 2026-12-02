@@ -50,9 +50,15 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
     private let networkColor = NSButton(checkboxWithTitle: L10n.string("settings.network_color"), target: nil, action: nil)
     private let networkOrder = NSButton(checkboxWithTitle: L10n.string("settings.network_download_first"), target: nil, action: nil)
 
-    private static let windowWidth: CGFloat = 568
+    private static let windowWidth: CGFloat = 588
     private static let contentInsetX: CGFloat = 18
-    private static let previewCanvasWidth: CGFloat = 532
+    private static let previewCanvasWidth: CGFloat = 552
+
+    var selectedRefreshIntervalForTesting: TimeInterval {
+        let intervals = [1.0, 2.0, 5.0, 10.0]
+        let idx = refreshInterval.indexOfSelectedItem
+        return intervals.indices.contains(idx) ? intervals[idx] : 5.0
+    }
 
     init(state: AppState = .shared) {
         self.state = state
@@ -83,6 +89,13 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
             subscriptions.insert(state.$metrics.sink { [weak self] metrics in
                 self?.preview.metrics = metrics
                 self?.layoutPreview()
+            })
+            subscriptions.insert(state.$backgroundInterval.sink { [weak self] interval in
+                guard let self else { return }
+                let targetIndex = [1.0, 2.0, 5.0, 10.0].firstIndex(of: interval) ?? 2
+                if self.refreshInterval.indexOfSelectedItem != targetIndex {
+                    self.refreshInterval.selectItem(at: targetIndex)
+                }
             })
         }
         window.center()
@@ -280,7 +293,7 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
             let widget = popup(widgetItems, action: #selector(changeWidget), width: 102, tag: index)
             widget.setAccessibilityLabel(L10n.format("settings.widget_a11y_format", metric.title))
 
-            let color = popup(metric == .ram ? colorItemsAll : colorItemsNonRam, action: #selector(changeColor), width: 108, tag: index)
+            let color = popup(metric == .ram ? colorItemsAll : colorItemsNonRam, action: #selector(changeColor), width: 128, tag: index)
             color.setAccessibilityLabel(L10n.format("settings.color_a11y_format", metric.title))
 
             let titleToggle = NSButton(checkboxWithTitle: L10n.string("settings.label_checkbox"), target: self, action: #selector(changeLabel))
@@ -297,7 +310,7 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
                     .text(metric.title, font: bodyFont, color: .labelColor, width: 36),
                     .view(visible, width: nil),
                     .view(widget, width: 102),
-                    .view(color, width: 108),
+                    .view(color, width: 128),
                     .view(titleToggle, width: nil),
                     .view(alignment, width: 80)
                 ],

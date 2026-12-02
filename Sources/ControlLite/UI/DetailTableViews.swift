@@ -31,6 +31,7 @@ final class DetailRowsView: DashboardCardView {
     private var cachedLanguage: String = L10n.currentLanguage
     var kind: String { didSet { refreshEntriesIfNeeded() } }
     var metrics: SystemMetrics { didSet { refreshEntriesIfNeeded() } }
+    var entriesForTesting: [(String, String)] { cachedEntries }
 
     init(kind: String, metrics: SystemMetrics) {
         self.kind = kind
@@ -152,7 +153,7 @@ final class DetailRowsView: DashboardCardView {
             (L10n.string("detail.thermal_state"), L10n.localizeCoreStatus(metrics.thermalStateLevel)),
             (L10n.string("detail.e_freq"), metrics.cpuEFrequencyMHz.map { String(format: "%.2f GHz", $0 / 1000) } ?? samplingOrUnavailable),
             (L10n.string("detail.p_freq"), metrics.cpuPFrequencyMHz.map { String(format: "%.2f GHz", $0 / 1000) } ?? samplingOrUnavailable),
-            (L10n.string("detail.uptime"), metrics.uptimeString)
+            (L10n.string("detail.uptime"), metrics.uptimeString.isEmpty ? samplingOrUnavailable : L10n.localizeUptime(metrics.uptimeString))
         ]
     }
 
@@ -190,10 +191,11 @@ final class DetailRowsView: DashboardCardView {
                 (L10n.string("detail.ram_swap"), String(format: "%.1f / %.1f GB", metrics.ramSwapUsedMB / 1024, metrics.ramSwapTotalMB / 1024))
             ]
         case "disk":
+            let localizedFS = metrics.diskFileSystem.trimmingCharacters(in: .whitespacesAndNewlines)
             return [
-                (L10n.string("detail.disk_volume"), metrics.diskVolumeName),
+                (L10n.string("detail.disk_volume"), L10n.localizeCoreStatus(metrics.diskVolumeName)),
                 (L10n.string("detail.model"), metrics.diskModel.isEmpty ? unavailable : metrics.diskModel),
-                (L10n.string("detail.disk_fs"), metrics.diskFileSystem),
+                (L10n.string("detail.disk_fs"), localizedFS.isEmpty ? unavailable : L10n.localizeCoreStatus(localizedFS)),
                 (L10n.string("detail.disk_used"), String(format: "%.1f GB · %d%%", metrics.diskUsedGB, metrics.diskPercent)),
                 (L10n.string("detail.disk_total"), String(format: "%.1f GB", metrics.diskTotalGB)),
                 (L10n.string("detail.disk_free"), String(format: "%.1f GB", metrics.diskFreeGB)),
@@ -234,8 +236,8 @@ final class DetailRowsView: DashboardCardView {
             return entries
         default:
             return [
-                (L10n.string("detail.net_interface"), metrics.network.interface),
-                (L10n.string("detail.net_ip"), metrics.network.address),
+                (L10n.string("detail.net_interface"), L10n.localizeCoreStatus(metrics.network.interface)),
+                (L10n.string("detail.net_ip"), L10n.localizeCoreStatus(metrics.network.address)),
                 (L10n.string("detail.net_wifi"), metrics.network.wifiName ?? unavailable),
                 (L10n.string("detail.net_tx_rate"), metrics.network.wifiTransmitMbps.map { String(format: "%.0f Mbps", $0) } ?? unavailable),
                 (L10n.string("detail.net_rssi"), metrics.network.wifiRSSI.map { "\($0) dBm" } ?? unavailable),
@@ -252,8 +254,13 @@ final class DetailRowsView: DashboardCardView {
             tableHeader(L10n.string("detail.section_title"), dividerY: 19.5)
             for (index, entry) in cachedEntries.enumerated() {
                 let y = CGFloat(index) * 22 + 25
-                text(entry.0, in: NSRect(x: 2, y: y, width: 130, height: 17), font: Palette.body, color: .secondaryLabelColor)
-                text(entry.1, in: NSRect(x: 134, y: y, width: bounds.width - 136, height: 17), font: Palette.valueSmall, alignment: .right)
+                let rawValueWidth = ceil((entry.1 as NSString).size(withAttributes: [.font: Palette.valueSmall]).width)
+                let minKeyWidth: CGFloat = min(104, bounds.width * 0.44)
+                let maxValueWidth = max(60, bounds.width - minKeyWidth - 8)
+                let valueWidth = min(maxValueWidth, max(72, rawValueWidth + 2))
+                let keyWidth = max(48, bounds.width - valueWidth - 8)
+                text(entry.0, in: NSRect(x: 2, y: y, width: keyWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
+                text(entry.1, in: NSRect(x: bounds.width - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, alignment: .right, minimumFontSize: 9.5)
             }
             let accessories = activeAccessories
             guard !accessories.isEmpty else { return }
@@ -285,14 +292,16 @@ final class DetailRowsView: DashboardCardView {
                         : .secondaryLabelColor
             symbol(item.category.symbolName, in: NSRect(x: 2, y: y + 1, width: 14, height: 14), size: 10.5, weight: .medium, tint: iconTint)
             let displayName = item.name.isEmpty ? item.category.localizedLabel : item.name
-            text(displayName, in: NSRect(x: 20, y: y, width: 130, height: 17), font: Palette.body, color: .secondaryLabelColor)
             let valueText = Self.formatAccessoryBatteryValue(percent: item.percent, isCharging: item.isCharging)
+            let valueWidth = min(max(44, ceil((valueText as NSString).size(withAttributes: [.font: Palette.valueSmall]).width) + 2), bounds.width * 0.52)
+            let nameWidth = max(48, bounds.width - 22 - valueWidth - 6)
+            text(displayName, in: NSRect(x: 20, y: y, width: nameWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
             let valueColor: NSColor = item.isCharging
                 ? Palette.levelLow
                 : item.percent <= 20
                     ? Palette.levelCritical
                     : .labelColor
-            text(valueText, in: NSRect(x: 152, y: y, width: bounds.width - 154, height: 17), font: Palette.valueSmall, color: valueColor, alignment: .right)
+            text(valueText, in: NSRect(x: bounds.width - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, color: valueColor, alignment: .right, minimumFontSize: 9.5)
         }
     }
 }

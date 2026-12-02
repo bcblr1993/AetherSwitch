@@ -1,14 +1,14 @@
 # AetherSwitch
 
-Apple Silicon 上的原生 macOS 系统状态与快捷开关工具，使用 Swift 6、AppKit、Mach、IOKit；除原生在线更新组件 Sparkle 外无第三方依赖（见 `THIRD_PARTY_NOTICES.md`）。
+Apple Silicon 上的原生 macOS 系统状态与快捷开关工具，使用 Swift 6、AppKit、AppIntents、Mach、IOKit；除原生在线更新组件 Sparkle 外无第三方依赖（见 `THIRD_PARTY_NOTICES.md`），原生支持简体中文与英文双语自动适配及 VoiceOver 无障碍。
 
-提供 CPU、GPU、内存、APFS 共享容器容量、物理磁盘读写速率和网络接口速率，以及保持常亮、隐藏桌面、显示隐藏文件、深色模式开关。菜单栏与面板采用系统原生控件，支持浅色、深色外观和键盘操作。
+提供 CPU、GPU、内存、APFS 共享容器容量、物理磁盘读写速率、网络接口速率与零权限蓝牙外设电量，以及保持常亮（支持无限期与 30 分钟 / 1 小时 / 2 小时定时预设，默认开启低电量 ≤ 20% 自动释放）、隐藏桌面、显示隐藏文件、深色模式开关及多显示器独立亮度抽屉。菜单栏与面板采用系统原生控件，支持浅色、深色外观、快捷指令（AppIntents）与键盘操作。
 
 在面板底部或菜单栏右键菜单开启「开机自启动」，登录 macOS 后自动运行。默认关闭，状态与系统登录项同步；需要系统审批时可直接打开登录项设置。
 
-从面板右上角齿轮或菜单栏右键菜单打开「菜单栏外观设置」。CPU、GPU、RAM、SSD 可独立选择 Mini 数值、柱状图、饼图、标签与对齐方式；利用率颜色沿用 Stats（0–60% 蓝、超过 60% 至 80% 橙、超过 80% 红），也可选择黑白、系统强调色、固定颜色，RAM 额外支持按真实内存压力着色。默认使用 Stats 的 7pt 浅字重标签、12pt 常规数值，隐藏标签时数值为 14pt；可切换等宽数字，并调整指标间距。网络支持圆点、箭头、I/O、隐藏图标、单位和方向顺序。设置即时生效并持久保存。
+从面板右上角齿轮或菜单栏右键菜单打开「菜单栏外观设置」。首次启动默认精简 3 列（CPU、内存与网速）防刘海屏遮挡；CPU、GPU、RAM、SSD 可独立选择 Mini 数值、柱状图、饼图、标签与对齐方式；利用率颜色沿用 Stats（0–60% 蓝、超过 60% 至 80% 橙、超过 80% 红），也可选择黑白、系统强调色、固定颜色，RAM 额外支持按真实内存压力着色。默认使用 Stats 的 7pt 浅字重标签、12pt 常规数值，隐藏标签时数值为 14pt；可切换等宽数字，并调整指标间距与后台刷新率（1/2/5/10 秒）。网络支持圆点、箭头、I/O、隐藏图标、单位和方向顺序。设置即时生效并持久保存。
 
-「保持常亮」会记住最后一次开启或关闭，重新启动应用时恢复电源断言；配合开机自启动，可在机器重启并登录后恢复常亮。退出应用时释放断言但保留选择。桌面图标、隐藏文件及外观沿用 macOS 保存的设置，界面读取系统真实状态。
+「保持常亮」仅在设为「无限期」时记住上次开启状态，重新启动应用时恢复电源断言；配合开机自启动，可在机器重启并登录后恢复常亮。定时常亮（30 分钟 / 1 小时 / 2 小时）基于系统墙钟挂钟调度并在低电量（≤ 20%）或退出应用时自动归还断言。桌面图标、隐藏文件及外观沿用 macOS 保存的设置，界面读取系统真实状态。
 
 面板的「屏幕亮度」滑条同步控制内置屏与支持 DDC/CI 的外接显示器，以各屏的亮度范围设置相同百分比。打开面板只读取当前亮度；拖动软件滑条，或使用 Mac 亮度键、系统亮度滑条调整原生屏幕后，软件读数与其余可控屏幕会跟随。面板关闭时也接收系统亮度变化通知，不做后台轮询；连接变化会重新识别。外接屏需要开启 DDC/CI，部分转接器、虚拟屏、HDR/图像模式可能不支持硬件调整，面板会提示具体失败。同一百分比不代表相同的实际亮度（nits）。
 
@@ -43,24 +43,26 @@ CPU、GPU、内存和磁盘面板参考 [Stats v3.0.20](https://github.com/exelb
 AETHERSWITCH_AUTOMATION=1 open -n /Applications/AetherSwitch.app
 ```
 
-品牌图形为 S 形开关。`./scripts/generate_icon.sh` 由共享的原生 `BrandGlyph` 几何生成图标预览，应用图标与菜单栏使用同一套形状。
+品牌图形为 S 形开关。`./scripts/generate_icon.sh`（调用 `scripts/generate_icon.swift`）支持非透明原图抠底及任意尺寸透明 PNG 重采样，使用原生 `zlib` 9 级自适应过滤无损重压输出 `1024x1024` 官网图标与 `AppIcon.icns`。
 
 ## 构建
 
-需要 Apple Silicon、macOS 14 或更新版本、Swift 6 工具链。
+需要 Apple Silicon、macOS 14.0 或更新版本、Swift 6 工具链。
 
 ```sh
-swift test
+swift test -Xswiftc -warnings-as-errors
 ./scripts/build_app.sh
 ```
 
-产物位于 `outputs/build-构建号/`，包括 app、DMG、tar.gz 和 SHA256SUMS.txt。正式分发还需要 Apple 公证、staple、Gatekeeper 与安装验证。
+产物位于 `outputs/build-构建号/`，包括 app、DMG、tar.gz、`SHA256SUMS.txt` 与签名后的 `appcast.xml`。正式分发还需要 Apple 公证、staple、Gatekeeper 与安装验证。
 
-构建后用实际弹窗逐页检查物理内存峰值。脚本默认执行项目当前的 50 MB 门槛，超过上限会返回失败；更改门槛前须先更新项目验收规范。
+构建后用实际弹窗逐页（含关于页与多屏亮度抽屉）并在中英文环境下检查物理内存峰值。脚本默认执行项目当前的 50 MB 门槛，超过上限会返回失败；更改门槛前须先更新项目验收规范。
 
 ```sh
 python3 scripts/verify_popover_memory.py outputs/build-构建号/AetherSwitch.app/Contents/MacOS/AetherSwitch
+python3 scripts/verify_popover_memory.py outputs/build-构建号/AetherSwitch.app/Contents/MacOS/AetherSwitch --lang en
 python3 scripts/verify_login_item.py outputs/build-构建号/AetherSwitch.app/Contents/MacOS/AetherSwitch
+python3 scripts/verify_login_item.py outputs/build-构建号/AetherSwitch.app/Contents/MacOS/AetherSwitch --lang en
 ```
 
 ```sh

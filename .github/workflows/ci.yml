@@ -6,13 +6,39 @@ on:
   pull_request:
     branches: [ "main", "master" ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: Build & Test (macOS Apple Silicon)
     runs-on: macos-15
+    timeout-minutes: 25
     steps:
       - name: Checkout Code
         uses: actions/checkout@v5
+
+      - name: Cache SwiftPM Checkouts & Artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/artifacts
+            .build/checkouts
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Run Static Script, Localization & YAML Checks
+        run: |
+          bash -n scripts/*.sh
+          python3 -m py_compile scripts/*.py
+          plutil -lint Sources/ControlLite/Resources/*.lproj/*.strings
+          ruby -ryaml -rdate -e 'ARGV.each { |f| YAML.respond_to?(:safe_load_file) ? YAML.safe_load_file(f, permitted_classes: [Date, Time]) : YAML.safe_load(File.read(f), [Date, Time]) }' \
+            .github/workflows/*.yml website_content/apps/aetherswitch/app.yaml website_content/apps/aetherswitch/docs/support.yaml
 
       - name: Run Unit Tests
         run: swift test -v -Xswiftc -warnings-as-errors

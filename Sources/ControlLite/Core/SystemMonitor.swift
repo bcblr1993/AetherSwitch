@@ -189,13 +189,14 @@ public final class SystemMonitor: @unchecked Sendable {
     private let processes = ProcessSampler()
     private let hardware = HardwareDetails()
     private var capacityTimestamp = -Double.infinity
-    private var cachedCapacity: (usedGB: Double, totalGB: Double, percent: Int, freeGB: Double)?
+    private var cachedCapacity: (usedGB: Double, totalGB: Double, percent: Int, freeGB: Double, path: String, volumeName: String)?
+    private var lastEffectiveDiskPath = "/"
     private let disks: DiskDetails
     private let networkMonitor: NetworkMonitor
     private let batteryMonitor = BatteryMonitor()
     private let accessoryBatteryMonitor: AccessoryBatteryMonitor
     static let selectedDiskPathKey = "selectedDiskPath"
-    private var selectedDiskPath = "/"
+    private var preferredDiskPath = "/"
     private let selectionLock = NSLock()
     private var pendingDiskPath: String?
     private var pendingNetworkInterface: String?
@@ -216,7 +217,7 @@ public final class SystemMonitor: @unchecked Sendable {
         sampleLock.lock()
         defer { sampleLock.unlock() }
         applyPendingSelections()
-        return selectedDiskPath
+        return preferredDiskPath
     }
 
     public func selectDisk(path: String) {
@@ -238,8 +239,8 @@ public final class SystemMonitor: @unchecked Sendable {
         pendingNetworkInterface = nil
         selectionLock.unlock()
 
-        if let diskPath, selectedDiskPath != diskPath {
-            selectedDiskPath = diskPath
+        if let diskPath, preferredDiskPath != diskPath {
+            preferredDiskPath = diskPath
             cachedCapacity = nil
             capacityTimestamp = -Double.infinity
             disks.reset()
@@ -297,7 +298,7 @@ public final class SystemMonitor: @unchecked Sendable {
         self.networkMonitor = NetworkMonitor(defaults: defaults, now: now)
         self.accessoryBatteryMonitor = accessoryBatteryMonitor ?? AccessoryBatteryMonitor(now: now)
         if let persistedDisk = defaults.string(forKey: Self.selectedDiskPathKey), !persistedDisk.isEmpty {
-            self.selectedDiskPath = persistedDisk
+            self.preferredDiskPath = persistedDisk
         }
 
         var numCPUsU: natural_t = 0
@@ -386,11 +387,13 @@ public final class SystemMonitor: @unchecked Sendable {
             m.netUploadBytesSec = upRate
         } else { networkMonitor.pause() }
         if requested.contains(.disk) {
-            let (diskUsed, diskTotal, diskPct, diskFree) = fetchDisk()
-            m.diskUsedGB = diskUsed
-            m.diskTotalGB = diskTotal
-            m.diskPercent = diskPct
-            m.diskFreeGB = diskFree
+            let disk = fetchDisk()
+            m.diskUsedGB = disk.usedGB
+            m.diskTotalGB = disk.totalGB
+            m.diskPercent = disk.percent
+            m.diskFreeGB = disk.freeGB
+            m.diskSelectedPath = disk.path
+            m.diskVolumeName = disk.volumeName
         }
         if requested.contains(.cpu) {
             // CPU 原生 Mach 内核采样
@@ -425,10 +428,10 @@ public final class SystemMonitor: @unchecked Sendable {
             releaseGPUService()
         }
         if fullMetrics && activeTab == "disk" {
-            let io = disks.sample(path: selectedDiskPath)
+            let io = disks.sample(path: preferredDiskPath)
             m.diskVolumes = io.volumes
             if let volume = io.selected {
-                selectedDiskPath = volume.path
+                lastEffectiveDiskPath = volume.path
                 m.diskSelectedPath = volume.path
                 m.diskVolumeName = volume.name
                 m.diskFileSystem = volume.fileSystem
@@ -437,8 +440,8 @@ public final class SystemMonitor: @unchecked Sendable {
                 m.diskFreeGB = volume.freeGB
                 m.diskUsedGB = max(0, volume.totalGB - volume.freeGB)
                 m.diskPercent = m.diskTotalGB > 0 ? min(100, max(0, Int((m.diskUsedGB / m.diskTotalGB) * 100))) : 0
-                cachedCapacity = (m.diskUsedGB, m.diskTotalGB, m.diskPercent, m.diskFreeGB)
-                capacityTimestamp = currentNow
+                cachedCapacity = (m.diskUsedGB, m.diskTotalGB, m.diskPercent, m.diskFreeGB, volume.path, volume.name)
+                capacityTimestamp = volume.path == preferredDiskPath ? currentNow : -Double.infinity
             }
             m.diskHealth = io.health
             m.diskIOAvailable = io.available
@@ -802,37 +805,184 @@ public final class SystemMonitor: @unchecked Sendable {
 
     // MARK: - 磁盘容量采样
 
-    private func fetchDisk() -> (usedGB: Double, totalGB: Double, percent: Int, freeGB: Double) {
+    private func volumeDisplayName(at path: String, cached: DiskVolume?) -> String {
+        if let cached, !cached.name.isEmpty {
+            return cached.name
+        }
+        let url = URL(fileURLWithPath: path)
+        if let name = try? url.resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName,
+           !name.isEmpty {
+            return name
+        }
+        return path == "/" ? "启动磁盘" : FileManager.default.displayName(atPath: path)
+    }
+
+    private func fetchDisk() -> (usedGB: Double, totalGB: Double, percent: Int, freeGB: Double, path: String, volumeName: String) {
         let now = nowProvider()
-        if let cachedCapacity, now - capacityTimestamp < 30 { return cachedCapacity }
-        if let volume = disks.cachedVolume(for: selectedDiskPath), volume.totalGB > 0 {
+        let preferredCached = disks.cachedVolume(for: preferredDiskPath)
+        let targetAvailable = preferredCached != nil || FileManager.default.fileExists(atPath: preferredDiskPath)
+        if let cachedCapacity,
+           now - capacityTimestamp < 30,
+           cachedCapacity.path == (targetAvailable ? preferredDiskPath : "/") {
+            return cachedCapacity
+        }
+        if let volume = preferredCached, volume.totalGB > 0 {
             let usedGB = max(0, volume.totalGB - volume.freeGB)
             let percent = min(100, max(0, Int((usedGB / volume.totalGB) * 100)))
-            let result = (usedGB, volume.totalGB, percent, volume.freeGB)
+            let result = (usedGB, volume.totalGB, percent, volume.freeGB, volume.path, volume.name)
+            lastEffectiveDiskPath = volume.path
             cachedCapacity = result; capacityTimestamp = now
             return result
         }
+        var effectivePath = preferredDiskPath
         var stat = statfs()
-        if selectedDiskPath.withCString({ statfs($0, &stat) }) != 0 {
-            selectedDiskPath = "/"
-            guard statfs("/", &stat) == 0 else { return (0, 0, 0, 0) }
+        if effectivePath.withCString({ statfs($0, &stat) }) != 0 {
+            effectivePath = "/"
+            guard statfs("/", &stat) == 0 else { return (0, 0, 0, 0, "/", volumeDisplayName(at: "/", cached: nil)) }
         }
         let totalBytes = Double(stat.f_blocks) * Double(stat.f_bsize)
         let freeBytes = Double(stat.f_bavail) * Double(stat.f_bsize)
         let usedBytes = max(0, totalBytes - freeBytes)
         let percent = totalBytes > 0 ? Int((usedBytes / totalBytes) * 100) : 0
+        let name = volumeDisplayName(at: effectivePath, cached: effectivePath == preferredDiskPath ? preferredCached : nil)
 
         let result = (
             usedBytes / 1_073_741_824.0,
             totalBytes / 1_073_741_824.0,
             min(100, max(0, percent)),
-            freeBytes / 1_073_741_824.0
+            freeBytes / 1_073_741_824.0,
+            effectivePath,
+            name
         )
-        cachedCapacity = result; capacityTimestamp = now
+        lastEffectiveDiskPath = effectivePath
+        cachedCapacity = result
+        // 如果外置分卷暂时未挂载而临时回退到 "/", 不长时间缓存以便下次挂载立即恢复。
+        capacityTimestamp = (effectivePath == preferredDiskPath) ? now : -Double.infinity
         return result
     }
 
+    private func readAggregateCPUTicks() -> [UInt32]? {
+        var info = host_cpu_load_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics(hostPort, HOST_CPU_LOAD_INFO, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return [info.cpu_ticks.0, info.cpu_ticks.1, info.cpu_ticks.2, info.cpu_ticks.3]
+    }
+
+    /// 专用于 AppIntents / Spotlight 的无副作用瞬时快照：
+    /// - 完整采集 CPU、GPU、内存、磁盘、网络、温度与电池（折叠态或冷启动也可得真实读数）；
+    /// - 不复用或改写主监控器差分基线；
+    /// - 返回前立即关闭所有临时 IOKit 句柄（确保 `.iconOnly` 模式零常驻连接）。
+    public func sampleIntentSnapshot() -> SystemMetrics {
+        let intentNet = NetworkMonitor(defaults: defaults, now: nowProvider)
+        _ = intentNet.sample(detailed: false)
+        let ticksBefore = readAggregateCPUTicks()
+
+        var m = SystemMetrics()
+        sampleLock.lock()
+        applyPendingSelections()
+        m.cpuModelName = chipName
+        m.gpuModelName = gpuModel ?? chipName
+        m.cpuLogicalCoreCount = Int(numCPUs)
+        m.cpuECoreCount = eCoreCount
+        m.cpuPCoreCount = pCoreCount
+        m.cpuCoreKinds = coreKinds
+
+        let ramData = fetchRAMDetailed(includeSwap: true)
+        m.ramPercent = ramData.percent
+        m.ramUsedGB = ramData.usedGB
+        m.ramTotalGB = ramData.totalGB
+        m.ramAppGB = ramData.appGB
+        m.ramWiredGB = ramData.wiredGB
+        m.ramCompressedGB = ramData.compressedGB
+        m.ramFreeGB = ramData.freeGB
+        m.ramSwapUsedMB = ramData.swapUsedMB
+        m.ramSwapTotalMB = ramData.swapTotalMB
+        m.ramCacheGB = ramData.cacheGB
+        m.ramPressureLevel = ramData.pressure
+        m.ramPressureCode = ramData.pressureCode
+
+        let disk = fetchDisk()
+        m.diskUsedGB = disk.usedGB
+        m.diskTotalGB = disk.totalGB
+        m.diskPercent = disk.percent
+        m.diskFreeGB = disk.freeGB
+        m.diskSelectedPath = disk.path
+        m.diskVolumeName = disk.volumeName
+        let chip = chipName
+        sampleLock.unlock()
+
+        // 读取临时 GPU 利用率后立即释放句柄
+        let tempGPU = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"))
+        if tempGPU != 0 {
+            defer { IOObjectRelease(tempGPU) }
+            if let statistics = IORegistryEntryCreateCFProperty(tempGPU, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any] {
+                let reading = GPUReading(statistics: statistics)
+                m.gpuAvailable = reading.total != nil
+                m.gpuUsage = reading.total ?? 0
+                m.gpuRenderUsage = reading.render ?? 0
+                m.gpuTilerUsage = reading.tiler ?? 0
+                m.gpuRenderAvailable = reading.render != nil
+                m.gpuTilerAvailable = reading.tiler != nil
+            }
+        }
+
+        // 临时传感器作用域内采集温度与电池后立即释放 AppleSMC 连接
+        do {
+            let tempSensor = TemperatureSensor(chip: chip)
+            let cpuTemp = tempSensor.sampleCPU()
+            let gpuTemp = tempSensor.sampleGPU()
+            m.cpuTemperature = cpuTemp.average
+            m.cpuMaxTemperature = cpuTemp.maximum
+            m.gpuTemperature = gpuTemp
+            let thermal = HardwareMath.thermalStateDescription(ProcessInfo.processInfo.thermalState)
+            m.thermalStateLevel = thermal.label
+            m.thermalStateCode = thermal.code
+            let localBattery = BatteryMonitor()
+            m.battery = localBattery.sample(fallbackTemperature: { tempSensor.sampleBattery() })
+            m.adapterWatts = m.battery.adapterWatts
+            m.batteryPowerWatts = m.battery.batteryPowerWatts
+        }
+
+        // 短采样窗口计算冷启动真实 CPU 与网速差分
+        Thread.sleep(forTimeInterval: 0.12)
+        if let ticksBefore, let ticksAfter = readAggregateCPUTicks() {
+            let delta = zip(ticksAfter, ticksBefore).map { UInt64($0.0 &- $0.1) }
+            let total = delta.reduce(0, +)
+            if total > 0 {
+                let scale = 100.0 / Double(total)
+                let idle = Double(delta[Int(CPU_STATE_IDLE)]) * scale
+                m.cpuUsage = max(0, min(100, 100.0 - idle))
+                m.cpuUserUsage = max(0, min(100, Double(delta[Int(CPU_STATE_USER)] + delta[Int(CPU_STATE_NICE)]) * scale))
+                m.cpuSystemUsage = max(0, min(100, Double(delta[Int(CPU_STATE_SYSTEM)]) * scale))
+                m.cpuIdleUsage = max(0, min(100, idle))
+            }
+        }
+        let network = intentNet.sample(detailed: false)
+        m.network = network
+        m.netDownloadBytesSec = network.downloadRate
+        m.netUploadBytesSec = network.uploadRate
+
+        return m
+    }
+
     // MARK: - Uptime & Load Average
+
+    static func formatUptime(seconds uptimeSec: TimeInterval) -> String {
+        let clamped = max(0, Int(uptimeSec))
+        let days = clamped / 86400
+        let hours = (clamped % 86400) / 3600
+        let minutes = (clamped % 3600) / 60
+        if days > 0 {
+            return L10n.format("uptime.days_hours_format", days, hours)
+        } else {
+            return L10n.format("uptime.hours_minutes_format", hours, minutes)
+        }
+    }
 
     private func fetchUptime() -> String {
         var boottime = timeval()
@@ -846,14 +996,7 @@ public final class SystemMonitor: @unchecked Sendable {
         } else {
             uptimeSec = ProcessInfo.processInfo.systemUptime
         }
-        let days = Int(uptimeSec) / 86400
-        let hours = (Int(uptimeSec) % 86400) / 3600
-        let minutes = (Int(uptimeSec) % 3600) / 60
-        if days > 0 {
-            return "\(days)天\(hours)小时"
-        } else {
-            return "\(hours)小时\(minutes)分"
-        }
+        return Self.formatUptime(seconds: uptimeSec)
     }
 
     private func fetchLoadAvg() -> (Double, Double, Double) {

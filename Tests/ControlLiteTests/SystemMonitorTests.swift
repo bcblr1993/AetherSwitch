@@ -1,13 +1,14 @@
 import XCTest
 import Darwin
+import os
 @testable import ControlLite
 
 final class SystemMonitorTests: XCTestCase {
-    private func makeMonitor() -> SystemMonitor {
-        let suite = "AetherSwitch.SystemMonitorTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        return SystemMonitor(defaults: defaults)
+    private func makeMonitor(now: (@Sendable () -> TimeInterval)? = nil) -> SystemMonitor {
+        if let now {
+            return SystemMonitor(defaults: InMemoryUserDefaults(), now: now)
+        }
+        return SystemMonitor(defaults: InMemoryUserDefaults())
     }
 
     func testLightweightSampling() {
@@ -31,11 +32,12 @@ final class SystemMonitorTests: XCTestCase {
     }
 
     func testFullMetricsSampling() {
-        let monitor = makeMonitor()
+        let clock = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
+        let monitor = makeMonitor(now: { clock.withLock { $0 } })
         // 进行两次采样以计算 CPU 与网络差值（首次采样零增量时也必须满足 total + idle == 100）
         let initial = monitor.sample(fullMetrics: true)
         XCTAssertEqual(initial.cpuUsage + initial.cpuIdleUsage, 100, accuracy: 0.001)
-        Thread.sleep(forTimeInterval: 0.3)
+        clock.withLock { $0 += 0.3 }
         let metrics = monitor.sample(fullMetrics: true)
 
         XCTAssertTrue(metrics.cpuUsage >= 0.0 && metrics.cpuUsage <= 100.0, "CPU 利用率应在合法区间")
@@ -62,7 +64,7 @@ final class SystemMonitorTests: XCTestCase {
         XCTAssertTrue(metrics.diskTopProcesses.isEmpty)
     }
     func testSamplingDoesNotLeakHostPortRights() {
-        let monitor = SystemMonitor.shared
+        let monitor = makeMonitor()
         let port = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, port) }
         var before: mach_port_urefs_t = 0
@@ -74,7 +76,8 @@ final class SystemMonitorTests: XCTestCase {
     }
 
     func testDiskSamplingResetsAfterLeavingDiskTab() {
-        let monitor = SystemMonitor.shared
+        let clock = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
+        let monitor = makeMonitor(now: { clock.withLock { $0 } })
         _ = monitor.sample(fullMetrics: false)
         let initial = monitor.sample(fullMetrics: true, activeTab: "disk")
         guard initial.diskIOPending else {
@@ -82,7 +85,7 @@ final class SystemMonitorTests: XCTestCase {
             return
         }
         XCTAssertFalse(initial.diskIOAvailable)
-        Thread.sleep(forTimeInterval: 0.1)
+        clock.withLock { $0 += 0.1 }
         let sampled = monitor.sample(fullMetrics: true, activeTab: "disk")
         XCTAssertTrue(sampled.diskIOAvailable)
         XCTAssertGreaterThanOrEqual(sampled.diskReadBytesSec, 0)

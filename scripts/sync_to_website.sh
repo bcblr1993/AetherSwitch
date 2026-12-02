@@ -26,19 +26,24 @@ if [ -z "$TARGET_DIR" ]; then
 fi
 
 if [ -z "$TARGET_DIR" ] || [ ! -d "$TARGET_DIR/src/content/apps" ]; then
-    echo "⚠️  未自动找到 aethernative-site 本地目录。"
-    echo "👉 使用方法：./scripts/sync_to_website.sh /path/to/aethernative-site"
-    echo ""
-    echo "或者直接手动复制本项目的 website_content/apps/aetherswitch 目录到网站仓库的 src/content/apps/ 下。"
-    exit 0
+    echo "❌ 未找到有效的 aethernative-site 本地目录 (${TARGET_DIR:-未指定})。" >&2
+    echo "👉 使用方法：./scripts/sync_to_website.sh /path/to/aethernative-site" >&2
+    exit 1
 fi
 
 DEST="$TARGET_DIR/src/content/apps/aetherswitch"
+echo "==> 校验待同步 YAML 配置..."
+while IFS= read -r -d '' yaml_file; do
+    ruby -ryaml -rdate -e 'f = ARGV[0]; YAML.respond_to?(:safe_load_file) ? YAML.safe_load_file(f, permitted_classes: [Date, Time]) : YAML.safe_load(File.read(f), [Date, Time])' "$yaml_file"
+done < <(find "$SOURCE_DIR" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0)
+
 echo "==> 同步网站资源至: $DEST"
 mkdir -p "$DEST"
 # 版本记录由官网仓库的 Release 同步工作流维护，这里只同步软件介绍，避免用旧的 releases.yaml 覆盖。
+rm -f "$DEST/releases.yaml"
 for item in "$SOURCE_DIR"/*; do
     [ "$(basename "$item")" = "releases.yaml" ] && continue
+    rm -rf "$DEST/$(basename "$item")"
     cp -R "$item" "$DEST/"
 done
 

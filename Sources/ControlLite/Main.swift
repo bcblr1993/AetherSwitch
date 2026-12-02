@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 1. 设置为附属模式（隐藏 Dock 栏图标，纯净菜单栏驻留）
         NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = Self.buildMinimalMainMenu()
 
         // 在线更新交给 Sparkle：每日静默检查，发现新版本只在面板和菜单里提示。
         UpdateManager.shared.start()
@@ -191,6 +192,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_CLOSE_AFTER_CYCLE"] == "1" {
                 popover?.performClose(nil)
                 menuBarSettings?.close()
+                if let postClosePath = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_POST_CLOSE_JSON"],
+                   !postClosePath.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        let summary: [String: Any] = [
+                            "popoverOpen": self?.popover?.isShown == true,
+                            "menuBarSettingsShown": self?.menuBarSettings?.window?.isVisible == true,
+                            "footprintMB": RuntimeAcceptance.physicalFootprintMB() ?? -1,
+                            "peakFootprintMB": RuntimeAcceptance.physicalFootprintMB(peak: true) ?? -1,
+                            "timestamp": Date().timeIntervalSince1970
+                        ]
+                        if let data = try? JSONSerialization.data(withJSONObject: summary, options: .sortedKeys) {
+                            try? data.write(to: URL(fileURLWithPath: postClosePath), options: .atomic)
+                        }
+                    }
+                }
             }
             return
         }
@@ -201,12 +217,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if index == 0 && ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_MENU_BAR_SETTINGS"] == "1" {
                 self.showMenuBarSettings()
             }
-            let tab = AppState.normalizedTab(sequence[index])
-            if AppState.shared.selectedTab != tab {
-                AppState.shared.selectedTab = tab
+            let rawStep = sequence[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            var drawerHeight: CGFloat?
+            var drawerExercised = false
+            let tab: String
+            if rawStep == "about" {
+                tab = "about"
+                AppState.shared.showAbout = true
+            } else if rawStep == "drawer" {
+                tab = "overview"
+                AppState.shared.showAbout = false
+                if AppState.shared.selectedTab != "overview" {
+                    AppState.shared.selectedTab = "overview"
+                }
+                if let panel = self.popover?.contentViewController {
+                    @MainActor func findBrightnessSection(in view: NSView) -> BrightnessControlSectionView? {
+                        if let section = view as? BrightnessControlSectionView { return section }
+                        return view.subviews.lazy.compactMap { findBrightnessSection(in: $0) }.first
+                    }
+                    let savedRows = AppState.shared.displayBrightnessRows
+                    let injected = savedRows.count < 2
+                    if injected {
+                        AppState.shared.displayBrightnessRows = (1...4).map { idx in
+                            DisplayBrightnessItem(
+                                id: CGDirectDisplayID(idx),
+                                name: idx == 1 ? L10n.string("brightness.builtin_display") : "\(L10n.string("brightness.external_display")) \(idx)",
+                                isBuiltIn: idx == 1,
+                                brightness: 0.7,
+                                supportsControl: true
+                            )
+                        }
+                    }
+                    if let section = findBrightnessSection(in: panel.view) {
+                        section.setDrawerExpanded(true)
+                        panel.view.layoutSubtreeIfNeeded()
+                        drawerHeight = self.popover?.contentSize.height ?? 0
+                        drawerExercised = section.isDrawerExpanded
+                        section.setDrawerExpanded(false)
+                        panel.view.layoutSubtreeIfNeeded()
+                    }
+                    if injected {
+                        AppState.shared.displayBrightnessRows = savedRows
+                    }
+                }
+            } else {
+                tab = AppState.normalizedTab(rawStep)
+                AppState.shared.showAbout = false
+                if AppState.shared.selectedTab != tab {
+                    AppState.shared.selectedTab = tab
+                }
             }
             let record: [String: Any] = [
+                "step": rawStep,
                 "tab": tab,
+                "showAbout": AppState.shared.showAbout,
+                "drawerExercised": drawerExercised,
+                "drawerHeight": drawerHeight ?? 0,
                 "popoverShown": self.popover?.isShown == true,
                 "height": self.popover?.contentSize.height ?? 0,
                 "footprintMB": RuntimeAcceptance.physicalFootprintMB() ?? -1,
@@ -435,22 +501,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let frame = NSRect(x: 0, y: 0, width: width, height: button.bounds.height)
             if display.frame != frame { display.frame = frame }
         case .compact:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = "◈ \(m.ramPercent)%  ↓ \(m.menuBarDownloadFormatted)"
             if button.title != title { button.title = title }
         case .iconOnly:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             if !button.title.isEmpty { button.title = "" }
         case .iconAndSpeed:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = "↓ \(m.menuBarDownloadFormatted)  ↑ \(m.menuBarUploadFormatted)"
             if button.title != title { button.title = title }
         case .iconAndRAM:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = "\(m.ramPercent)%"
             if button.title != title { button.title = title }
         case .iconAndTemperature:
-            menuBarStatusView?.removeFromSuperview()
+            releaseMenuBarStatusView()
             let title = m.cpuTemperature.map { String(format: "%.0f°C", $0) } ?? "—"
             if button.title != title { button.title = title }
         }
@@ -464,11 +530,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         if styleChanged {
-            button.imagePosition = .imageLeading
+            button.imagePosition = style == .iconOnly ? .imageOnly : .imageLeading
             button.toolTip = L10n.string("menubar.tooltip")
             appliedMenuBarStyle = style
         }
         ensureStatusBarWindowInteractable()
+    }
+
+    private func releaseMenuBarStatusView() {
+        guard let existing = menuBarStatusView else { return }
+        existing.releaseRasterCache()
+        existing.removeFromSuperview()
+        menuBarStatusView = nil
+    }
+
+    static func buildMinimalMainMenu() -> NSMenu {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: L10n.string("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        return mainMenu
     }
 
     // MARK: - 交互事件
@@ -622,6 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let manager = LoginItemManager.shared
         manager.setEnabled(manager.snapshot.status == .disabled)
         if let error = manager.snapshot.error {
+            NSApp.activate()
             let alert = NSAlert()
             alert.messageText = L10n.string("alert.login_item_failed")
             alert.informativeText = error

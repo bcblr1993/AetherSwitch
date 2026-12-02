@@ -35,9 +35,11 @@ class DashboardCardView: NSView {
     private var isFocusedForRing = false
 
     /// 离屏/切页时主动释放旧 Retina 位图，避免新旧页面位图同时驻留推高物理内存峰值。
-    func releaseBackingImage() {
+    func releaseBackingImage(markNeedsDisplay: Bool = true) {
         layer?.contents = nil
-        needsDisplay = true
+        if markNeedsDisplay {
+            needsDisplay = true
+        }
     }
 
     var hasBackingImageForTesting: Bool {
@@ -125,9 +127,28 @@ class DashboardCardView: NSView {
         }
     }
 
-    func text(_ value: String, in rect: NSRect, font: NSFont, color: NSColor = .labelColor, alignment: NSTextAlignment = .left) {
+    func text(_ value: String, in rect: NSRect, font: NSFont, color: NSColor = .labelColor, alignment: NSTextAlignment = .left, minimumFontSize: CGFloat? = nil) {
         guard let context = NSGraphicsContext.current?.cgContext, rect.width > 0 else { return }
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        var resolvedFont = font
+        if let minimumFontSize, minimumFontSize < font.pointSize {
+            var currentSize = font.pointSize
+            while currentSize > minimumFontSize {
+                let candidate = NSFont.systemFont(ofSize: currentSize, weight: fontWeight(of: font))
+                let measured = ceil((value as NSString).size(withAttributes: [.font: candidate]).width)
+                if measured <= rect.width {
+                    resolvedFont = candidate
+                    break
+                }
+                currentSize -= 0.5
+            }
+            if resolvedFont.pointSize == font.pointSize {
+                let measured = ceil((value as NSString).size(withAttributes: [.font: resolvedFont]).width)
+                if measured > rect.width {
+                    resolvedFont = NSFont.systemFont(ofSize: minimumFontSize, weight: fontWeight(of: font))
+                }
+            }
+        }
+        let attributes: [NSAttributedString.Key: Any] = [.font: resolvedFont, .foregroundColor: color]
         let original = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: attributes))
         let originalWidth = CGFloat(CTLineGetTypographicBounds(original, nil, nil, nil))
         let line: CTLine
@@ -145,11 +166,17 @@ class DashboardCardView: NSView {
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: rect)
-        context.translateBy(x: rect.minX + max(0, offset), y: rect.minY + font.ascender)
+        context.translateBy(x: rect.minX + max(0, offset), y: rect.minY + resolvedFont.ascender)
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
         context.textPosition = .zero
         CTLineDraw(line, context)
+    }
+
+    private func fontWeight(of font: NSFont) -> NSFont.Weight {
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+        let rawWeight = (traits?[.weight] as? NSNumber)?.doubleValue ?? 0
+        return NSFont.Weight(rawValue: rawWeight)
     }
 
     /// 在 rect 中居中绘制 SF Symbol。

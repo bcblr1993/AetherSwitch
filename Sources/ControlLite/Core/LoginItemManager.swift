@@ -46,8 +46,8 @@ final class LoginItemManager: ObservableObject {
         var message: String? {
             if let error { return error }
             switch status {
-            case .requiresApproval: return "请在系统设置的登录项中允许 AetherSwitch。"
-            case .unavailable: return "请安装并运行完整的 AetherSwitch 应用。"
+            case .requiresApproval: return L10n.string("login_item.requires_approval")
+            case .unavailable: return L10n.string("login_item.unavailable")
             default: return nil
             }
         }
@@ -71,7 +71,8 @@ final class LoginItemManager: ObservableObject {
             else { try service.unregister() }
             snapshot = Snapshot(status: service.status)
         } catch {
-            snapshot = Snapshot(status: service.status, error: "无法\(enabled ? "开启" : "关闭")开机自启动：\(error.localizedDescription)")
+            let verb = L10n.string(enabled ? "login_item.action.enable" : "login_item.action.disable")
+            snapshot = Snapshot(status: service.status, error: L10n.format("login_item.error_format", verb, error.localizedDescription))
         }
     }
 
