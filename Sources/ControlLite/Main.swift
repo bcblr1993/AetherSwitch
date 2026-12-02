@@ -189,110 +189,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .split(separator: ",").map(String.init)
             ?? ["overview", "cpu", "gpu", "ram", "disk", "network", "battery", "overview"]
         guard index < sequence.count else {
-            if ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_CLOSE_AFTER_CYCLE"] == "1" {
-                popover?.performClose(nil)
-                menuBarSettings?.close()
-                if let postClosePath = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_POST_CLOSE_JSON"],
-                   !postClosePath.isEmpty {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                        let summary: [String: Any] = [
-                            "popoverOpen": self?.popover?.isShown == true,
-                            "menuBarSettingsShown": self?.menuBarSettings?.window?.isVisible == true,
-                            "footprintMB": RuntimeAcceptance.physicalFootprintMB() ?? -1,
-                            "peakFootprintMB": RuntimeAcceptance.physicalFootprintMB(peak: true) ?? -1,
-                            "timestamp": Date().timeIntervalSince1970
-                        ]
-                        if let data = try? JSONSerialization.data(withJSONObject: summary, options: .sortedKeys) {
-                            try? data.write(to: URL(fileURLWithPath: postClosePath), options: .atomic)
-                        }
-                    }
-                }
-            }
+            finishAcceptanceCycleIfNeeded()
             return
         }
         let requested = Double(ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_TAB_INTERVAL"] ?? "1.5") ?? 1.5
         let interval = requested.isFinite ? min(15, max(1.5, requested)) : 1.5
+        let rawStep = sequence[index].trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.main.asyncAfter(deadline: .now() + interval) { [weak self] in
-            guard let self else { return }
-            if index == 0 && ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_MENU_BAR_SETTINGS"] == "1" {
-                self.showMenuBarSettings()
-            }
-            let rawStep = sequence[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            var drawerHeight: CGFloat?
-            var drawerExercised = false
-            let tab: String
-            if rawStep == "about" {
-                tab = "about"
-                AppState.shared.showAbout = true
-            } else if rawStep == "drawer" {
-                tab = "overview"
-                AppState.shared.showAbout = false
-                if AppState.shared.selectedTab != "overview" {
-                    AppState.shared.selectedTab = "overview"
-                }
-                if let panel = self.popover?.contentViewController {
-                    @MainActor func findBrightnessSection(in view: NSView) -> BrightnessControlSectionView? {
-                        if let section = view as? BrightnessControlSectionView { return section }
-                        return view.subviews.lazy.compactMap { findBrightnessSection(in: $0) }.first
-                    }
-                    let savedRows = AppState.shared.displayBrightnessRows
-                    let injected = savedRows.count < 2
-                    if injected {
-                        AppState.shared.displayBrightnessRows = (1...4).map { idx in
-                            DisplayBrightnessItem(
-                                id: CGDirectDisplayID(idx),
-                                name: idx == 1 ? L10n.string("brightness.builtin_display") : "\(L10n.string("brightness.external_display")) \(idx)",
-                                isBuiltIn: idx == 1,
-                                brightness: 0.7,
-                                supportsControl: true
-                            )
-                        }
-                    }
-                    if let section = findBrightnessSection(in: panel.view) {
-                        section.setDrawerExpanded(true)
-                        panel.view.layoutSubtreeIfNeeded()
-                        drawerHeight = self.popover?.contentSize.height ?? 0
-                        drawerExercised = section.isDrawerExpanded
-                        section.setDrawerExpanded(false)
-                        panel.view.layoutSubtreeIfNeeded()
-                    }
-                    if injected {
-                        AppState.shared.displayBrightnessRows = savedRows
-                    }
-                }
-            } else {
-                tab = AppState.normalizedTab(rawStep)
-                AppState.shared.showAbout = false
-                if AppState.shared.selectedTab != tab {
-                    AppState.shared.selectedTab = tab
-                }
-            }
-            let record: [String: Any] = [
-                "step": rawStep,
-                "tab": tab,
-                "showAbout": AppState.shared.showAbout,
-                "drawerExercised": drawerExercised,
-                "drawerHeight": drawerHeight ?? 0,
-                "popoverShown": self.popover?.isShown == true,
-                "height": self.popover?.contentSize.height ?? 0,
+            self?.performAcceptanceStep(rawStep, at: index)
+        }
+    }
+
+    @MainActor
+    private func finishAcceptanceCycleIfNeeded() {
+        guard ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_CLOSE_AFTER_CYCLE"] == "1" else { return }
+        popover?.performClose(nil)
+        menuBarSettings?.close()
+        guard let postClosePath = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_POST_CLOSE_JSON"],
+              !postClosePath.isEmpty else {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            let summary: [String: Any] = [
+                "popoverOpen": self?.popover?.isShown == true,
+                "menuBarSettingsShown": self?.menuBarSettings?.window?.isVisible == true,
                 "footprintMB": RuntimeAcceptance.physicalFootprintMB() ?? -1,
                 "peakFootprintMB": RuntimeAcceptance.physicalFootprintMB(peak: true) ?? -1,
-                "updaterRunning": UpdateManager.shared.isRunning,
-                "menuBarSettingsShown": self.menuBarSettings?.window?.isVisible == true,
                 "timestamp": Date().timeIntervalSince1970
             ]
-            if let data = try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys),
-               let line = String(data: data, encoding: .utf8) {
-                let path = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_LOG"] ?? "/tmp/AetherSwitch-acceptance.jsonl"
-                if index == 0 { try? Data().write(to: URL(fileURLWithPath: path), options: .atomic) }
-                if let handle = FileHandle(forWritingAtPath: path) {
-                    defer { try? handle.close() }
-                    _ = try? handle.seekToEnd()
-                    try? handle.write(contentsOf: Data((line + "\n").utf8))
-                }
+            if let data = try? JSONSerialization.data(withJSONObject: summary, options: .sortedKeys) {
+                try? data.write(to: URL(fileURLWithPath: postClosePath), options: .atomic)
             }
-            self.runAcceptanceCycle(at: index + 1)
         }
+    }
+
+    @MainActor
+    private func performAcceptanceStep(_ rawStep: String, at index: Int) {
+        if index == 0 && ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_MENU_BAR_SETTINGS"] == "1" {
+            showMenuBarSettings()
+        }
+        var drawerHeight: CGFloat?
+        var drawerExercised = false
+        let tab: String
+        if rawStep == "about" {
+            tab = "about"
+            AppState.shared.showAbout = true
+        } else if rawStep == "drawer" {
+            tab = "overview"
+            AppState.shared.showAbout = false
+            if AppState.shared.selectedTab != "overview" {
+                AppState.shared.selectedTab = "overview"
+            }
+            (drawerHeight, drawerExercised) = exerciseBrightnessDrawerForAcceptance()
+        } else {
+            tab = AppState.normalizedTab(rawStep)
+            AppState.shared.showAbout = false
+            if AppState.shared.selectedTab != tab {
+                AppState.shared.selectedTab = tab
+            }
+        }
+
+        let record: [String: Any] = [
+            "step": rawStep,
+            "tab": tab,
+            "showAbout": AppState.shared.showAbout,
+            "drawerExercised": drawerExercised,
+            "drawerHeight": drawerHeight ?? 0,
+            "popoverShown": popover?.isShown == true,
+            "height": popover?.contentSize.height ?? 0,
+            "footprintMB": RuntimeAcceptance.physicalFootprintMB() ?? -1,
+            "peakFootprintMB": RuntimeAcceptance.physicalFootprintMB(peak: true) ?? -1,
+            "updaterRunning": UpdateManager.shared.isRunning,
+            "menuBarSettingsShown": menuBarSettings?.window?.isVisible == true,
+            "timestamp": Date().timeIntervalSince1970
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys),
+           let line = String(data: data, encoding: .utf8) {
+            let path = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_LOG"] ?? "/tmp/AetherSwitch-acceptance.jsonl"
+            if index == 0 { try? Data().write(to: URL(fileURLWithPath: path), options: .atomic) }
+            if let handle = FileHandle(forWritingAtPath: path) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data((line + "\n").utf8))
+            }
+        }
+        runAcceptanceCycle(at: index + 1)
+    }
+
+    @MainActor
+    private func exerciseBrightnessDrawerForAcceptance() -> (CGFloat?, Bool) {
+        guard let panel = popover?.contentViewController else { return (nil, false) }
+        func findBrightnessSection(in view: NSView) -> BrightnessControlSectionView? {
+            if let section = view as? BrightnessControlSectionView { return section }
+            return view.subviews.lazy.compactMap { findBrightnessSection(in: $0) }.first
+        }
+        let savedRows = AppState.shared.displayBrightnessRows
+        let injected = savedRows.count < 2
+        if injected {
+            AppState.shared.displayBrightnessRows = (1...4).map { idx in
+                DisplayBrightnessItem(
+                    id: CGDirectDisplayID(idx),
+                    name: idx == 1 ? L10n.string("brightness.builtin_display") : "\(L10n.string("brightness.external_display")) \(idx)",
+                    isBuiltIn: idx == 1,
+                    brightness: 0.7,
+                    supportsControl: true
+                )
+            }
+        }
+        var drawerHeight: CGFloat?
+        var drawerExercised = false
+        if let section = findBrightnessSection(in: panel.view) {
+            section.setDrawerExpanded(true)
+            panel.view.layoutSubtreeIfNeeded()
+            drawerHeight = popover?.contentSize.height ?? 0
+            drawerExercised = section.isDrawerExpanded
+            section.setDrawerExpanded(false)
+            panel.view.layoutSubtreeIfNeeded()
+        }
+        if injected {
+            AppState.shared.displayBrightnessRows = savedRows
+        }
+        return (drawerHeight, drawerExercised)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
