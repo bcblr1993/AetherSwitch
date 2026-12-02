@@ -104,12 +104,28 @@ final class SystemPowerSourceMonitor: PowerSourceMonitoring, @unchecked Sendable
         }
     }
 
+    private final class SourceBox: @unchecked Sendable {
+        let source: CFRunLoopSource
+        init(_ source: CFRunLoopSource) {
+            self.source = source
+        }
+    }
+
     private let lock = NSLock()
-    private var runLoopSource: CFRunLoopSource?
+    private var generation: UInt64 = 0
+    private var runLoopSource: SourceBox?
     private var callbackBox: CallbackBox?
 
     deinit {
         stopObserving()
+    }
+
+    private static func performOnMain(_ block: @escaping @Sendable () -> Void) {
+        if Thread.isMainThread {
+            block()
+        } else {
+            DispatchQueue.main.async(execute: block)
+        }
     }
 
     static func readSystemPowerState() -> PowerSourceState {
@@ -139,38 +155,84 @@ final class SystemPowerSourceMonitor: PowerSourceMonitoring, @unchecked Sendable
     }
 
     func startObserving(_ onChange: @escaping @Sendable (PowerSourceState) -> Void) {
-        stopObserving()
+        lock.lock()
+        generation &+= 1
+        let targetGeneration = generation
+        let oldSource = runLoopSource
+        let oldBox = callbackBox
+        runLoopSource = nil
+        callbackBox = nil
+        lock.unlock()
+
         let box = CallbackBox {
             onChange(Self.readSystemPowerState())
         }
         let context = Unmanaged.passUnretained(box).toOpaque()
-        guard let source = IOPSNotificationCreateRunLoopSource({ rawContext in
+        guard let cfSource = IOPSNotificationCreateRunLoopSource({ rawContext in
             guard let rawContext else { return }
             let callbackBox = Unmanaged<CallbackBox>.fromOpaque(rawContext).takeUnretainedValue()
             callbackBox.onNotify()
         }, context)?.takeRetainedValue() else {
+            if oldSource != nil || oldBox != nil {
+                Self.performOnMain {
+                    if let oldSource {
+                        CFRunLoopRemoveSource(CFRunLoopGetMain(), oldSource.source, .commonModes)
+                        CFRunLoopSourceInvalidate(oldSource.source)
+                    }
+                    _ = oldBox
+                }
+            }
             return
         }
-        lock.lock()
-        callbackBox = box
-        runLoopSource = source
-        lock.unlock()
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        let sourceBox = SourceBox(cfSource)
+
+        Self.performOnMain { [weak self] in
+            if let oldSource {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), oldSource.source, .commonModes)
+                CFRunLoopSourceInvalidate(oldSource.source)
+            }
+            _ = oldBox
+
+            guard let self else {
+                CFRunLoopSourceInvalidate(sourceBox.source)
+                _ = box
+                return
+            }
+
+            self.lock.lock()
+            let stillCurrent = (self.generation == targetGeneration)
+            if stillCurrent {
+                self.callbackBox = box
+                self.runLoopSource = sourceBox
+            }
+            self.lock.unlock()
+
+            if stillCurrent {
+                CFRunLoopAddSource(CFRunLoopGetMain(), sourceBox.source, .commonModes)
+            } else {
+                CFRunLoopSourceInvalidate(sourceBox.source)
+                _ = box
+            }
+        }
     }
 
     func stopObserving() {
         lock.lock()
+        generation &+= 1
         let source = runLoopSource
-        runLoopSource = nil
         let box = callbackBox
+        runLoopSource = nil
         callbackBox = nil
         lock.unlock()
 
-        if let source {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            CFRunLoopSourceInvalidate(source)
+        guard source != nil || box != nil else { return }
+        Self.performOnMain {
+            if let source {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source.source, .commonModes)
+                CFRunLoopSourceInvalidate(source.source)
+            }
+            _ = box
         }
-        _ = box
     }
 }
 
@@ -181,11 +243,16 @@ protocol FinderControlling: Sendable {
     func currentStates() -> (desktopHidden: Bool, hiddenFilesVisible: Bool)
     func write(_ key: String, value: Bool) -> Bool
     func restart()
+    func restartWithStatus() -> Bool
 }
 
 extension FinderControlling {
     func currentStates() -> (desktopHidden: Bool, hiddenFilesVisible: Bool) {
         (isDesktopHidden(), isHiddenFilesVisible())
+    }
+    func restartWithStatus() -> Bool {
+        restart()
+        return true
     }
 }
 
@@ -209,25 +276,33 @@ struct SystemFinderControl: FinderControlling {
         return (CFPreferencesCopyAppValue(key as CFString, domain) as? NSNumber)?.boolValue == value
     }
     func restart() {
+        _ = restartWithStatus()
+    }
+    func restartWithStatus() -> Bool {
         let killTask = Process()
         killTask.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
         killTask.arguments = ["Finder"]
         killTask.standardInput = FileHandle.nullDevice
         killTask.standardOutput = FileHandle.nullDevice
         killTask.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        killTask.terminationHandler = { _ in
+            done.signal()
+        }
         do {
             try killTask.run()
-            let deadline = ProcessInfo.processInfo.systemUptime + 3.0
-            while killTask.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-            if killTask.isRunning {
+            if done.wait(timeout: .now() + 3.0) == .timedOut {
                 killTask.terminate()
-                Thread.sleep(forTimeInterval: 0.05)
-                if killTask.isRunning { kill(killTask.processIdentifier, SIGKILL) }
+                if done.wait(timeout: .now() + 0.1) == .timedOut, killTask.isRunning {
+                    kill(killTask.processIdentifier, SIGKILL)
+                    _ = done.wait(timeout: .now() + 0.5)
+                }
+                return false
             }
-            killTask.waitUntilExit()
-        } catch {}
+            return killTask.terminationStatus == 0
+        } catch {
+            return false
+        }
     }
 }
 
@@ -314,13 +389,16 @@ public final class SwitchManager: @unchecked Sendable {
     private var lowBatteryThreshold: Int = 20
     private var lastKeepAwakeReleaseReason: KeepAwakeReleaseReason?
     private var expiryWorkItem: DispatchWorkItem?
+    private var expiryTimerID: UUID?
     private var _onKeepAwakeStatusChange: (@Sendable (KeepAwakeStatus) -> Void)?
     /// 只保护常亮断言的状态，持有时间极短。
     private let lock = NSRecursiveLock()
     /// 串行化 Finder 开关。重启 Finder 最多要等 3 秒，必须与 `lock` 分开：
     /// 否则主线程查询状态（任何开关的点击都会查询）会被这段等待阻塞。
     private let finderLock = NSLock()
+    private let darkModeLock = NSLock()
     static let keepAwakePreferenceKey = "keepAwakeEnabled"
+    static let keepAwakeAutoReleasePreferenceKey = "keepAwakeAutoReleaseLowBattery"
     private let defaults: UserDefaults
     private let finder: any FinderControlling
     private let darkMode: any DarkModeControlling
@@ -345,6 +423,7 @@ public final class SwitchManager: @unchecked Sendable {
         self.powerSourceMonitor = powerSourceMonitor
         self.nowProvider = now
         self.scheduleExpiryCallback = scheduleExpiryCallback
+        self.lowBatteryAutoRelease = (defaults.object(forKey: Self.keepAwakeAutoReleasePreferenceKey) as? Bool) ?? true
     }
 
     deinit {
@@ -423,6 +502,39 @@ public final class SwitchManager: @unchecked Sendable {
         lowBatteryAutoRelease: Bool = true,
         lowBatteryThreshold: Int = 20
     ) -> Bool {
+        setKeepAwakeInternal(
+            enabled,
+            duration: duration,
+            timeoutOverride: nil,
+            lowBatteryAutoRelease: lowBatteryAutoRelease,
+            lowBatteryThreshold: lowBatteryThreshold
+        )
+    }
+
+    @discardableResult
+    func setTimedKeepAwakeForTesting(
+        duration: KeepAwakeDuration,
+        timeoutOverride: TimeInterval,
+        lowBatteryAutoRelease: Bool = true,
+        lowBatteryThreshold: Int = 20
+    ) -> Bool {
+        setKeepAwakeInternal(
+            true,
+            duration: duration,
+            timeoutOverride: timeoutOverride,
+            lowBatteryAutoRelease: lowBatteryAutoRelease,
+            lowBatteryThreshold: lowBatteryThreshold
+        )
+    }
+
+    @discardableResult
+    private func setKeepAwakeInternal(
+        _ enabled: Bool,
+        duration: KeepAwakeDuration,
+        timeoutOverride: TimeInterval?,
+        lowBatteryAutoRelease: Bool,
+        lowBatteryThreshold: Int
+    ) -> Bool {
         let clampedThreshold = min(100, max(1, lowBatteryThreshold))
         let notification: (status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)?
         let isActiveResult: Bool
@@ -434,12 +546,13 @@ public final class SwitchManager: @unchecked Sendable {
             self.lowBatteryAutoRelease = lowBatteryAutoRelease
             self.lowBatteryThreshold = clampedThreshold
             lastKeepAwakeReleaseReason = .manual
+            defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
             saveKeepAwake(false)
             notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
             isActiveResult = false
         } else {
             cleanupKeepAwakeResourcesLocked()
-            let timeout: TimeInterval? = duration == .indefinite ? nil : TimeInterval(duration.rawValue)
+            let timeout: TimeInterval? = timeoutOverride ?? (duration == .indefinite ? nil : TimeInterval(duration.rawValue))
             if let assertionID = assertionControl.createAssertion(
                 type: kIOPMAssertionTypePreventUserIdleDisplaySleep,
                 name: "AetherSwitch Keep Awake",
@@ -451,7 +564,8 @@ public final class SwitchManager: @unchecked Sendable {
                 self.lowBatteryAutoRelease = lowBatteryAutoRelease
                 self.lowBatteryThreshold = clampedThreshold
                 lastKeepAwakeReleaseReason = nil
-                saveKeepAwake(true)
+                defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
+                saveKeepAwake(duration == .indefinite && timeoutOverride == nil)
 
                 if lowBatteryAutoRelease {
                     powerSourceMonitor.startObserving { [weak self] powerState in
@@ -459,17 +573,18 @@ public final class SwitchManager: @unchecked Sendable {
                     }
                 }
                 if scheduleExpiryCallback, let timeout, timeout > 0 {
-                    let workItem = DispatchWorkItem { [weak self] in
-                        _ = self?.getKeepAwakeStatus()
-                    }
-                    expiryWorkItem = workItem
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: workItem)
+                    scheduleExpiryTimerLocked(after: timeout)
                 }
 
                 notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
                 isActiveResult = true
             } else {
-                notification = nil
+                keepAwakeDuration = duration
+                self.lowBatteryAutoRelease = lowBatteryAutoRelease
+                self.lowBatteryThreshold = clampedThreshold
+                defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
+                saveKeepAwake(false)
+                notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
                 isActiveResult = false
             }
         }
@@ -479,6 +594,29 @@ public final class SwitchManager: @unchecked Sendable {
             notification.callback?(notification.status)
         }
         return isActiveResult
+    }
+
+    public func updateKeepAwakeLowBatteryGuard(_ enabled: Bool, threshold: Int? = nil) {
+        let notification: (status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)?
+        lock.lock()
+        lowBatteryAutoRelease = enabled
+        if let threshold {
+            lowBatteryThreshold = min(100, max(1, threshold))
+        }
+        defaults.set(enabled, forKey: Self.keepAwakeAutoReleasePreferenceKey)
+        defaults.synchronize()
+        if keepAwakeAssertionID != 0 {
+            if enabled {
+                powerSourceMonitor.startObserving { [weak self] powerState in
+                    self?.handlePowerSourceChange(powerState)
+                }
+            } else {
+                powerSourceMonitor.stopObserving()
+            }
+        }
+        notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+        lock.unlock()
+        notification?.callback?(notification!.status)
     }
 
     /// Recreate the process-owned assertion at launch. Releasing it on exit must
@@ -494,8 +632,15 @@ public final class SwitchManager: @unchecked Sendable {
             lock.unlock()
             return true
         }
+        let persistedLowBattery = (defaults.object(forKey: Self.keepAwakeAutoReleasePreferenceKey) as? Bool) ?? true
+        let persistedThreshold = lowBatteryThreshold
         lock.unlock()
-        return setKeepAwake(true, duration: .indefinite, lowBatteryAutoRelease: true, lowBatteryThreshold: 20)
+        return setKeepAwake(
+            true,
+            duration: .indefinite,
+            lowBatteryAutoRelease: persistedLowBattery,
+            lowBatteryThreshold: persistedThreshold
+        )
     }
 
     private func handlePowerSourceChange(_ powerState: PowerSourceState) {
@@ -520,14 +665,46 @@ public final class SwitchManager: @unchecked Sendable {
         }
     }
 
-    private func syncExpiryIfNeededLocked() -> (expired: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?) {
+    private func scheduleExpiryTimerLocked(after delay: TimeInterval) {
+        expiryWorkItem?.cancel()
+        let timerID = UUID()
+        expiryTimerID = timerID
+        let clampedDelay = max(0.02, delay)
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.handleExpiryTimerFired(timerID: timerID)
+        }
+        expiryWorkItem = workItem
+        DispatchQueue.global(qos: .utility).asyncAfter(wallDeadline: .now() + clampedDelay, execute: workItem)
+    }
+
+    private func handleExpiryTimerFired(timerID: UUID) {
+        let syncResult: (expired: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)
+        lock.lock()
+        guard expiryTimerID == timerID else {
+            lock.unlock()
+            return
+        }
+        expiryTimerID = nil
+        expiryWorkItem = nil
+        syncResult = syncExpiryIfNeededLocked(rescheduleIfEarly: true)
+        lock.unlock()
+        if syncResult.expired {
+            syncResult.callback?(syncResult.status)
+        }
+    }
+
+    private func syncExpiryIfNeededLocked(rescheduleIfEarly: Bool = false) -> (expired: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?) {
         if keepAwakeAssertionID != 0,
-           let expiresAt = keepAwakeExpiresAt,
-           nowProvider() >= expiresAt {
-            cleanupKeepAwakeResourcesLocked()
-            lastKeepAwakeReleaseReason = .timeout
-            saveKeepAwake(false)
-            return (true, snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+           let expiresAt = keepAwakeExpiresAt {
+            let remaining = expiresAt.timeIntervalSince(nowProvider())
+            if remaining <= 0 {
+                cleanupKeepAwakeResourcesLocked()
+                lastKeepAwakeReleaseReason = .timeout
+                saveKeepAwake(false)
+                return (true, snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+            } else if rescheduleIfEarly && scheduleExpiryCallback && expiryWorkItem == nil {
+                scheduleExpiryTimerLocked(after: remaining)
+            }
         }
         return (false, snapshotKeepAwakeStatusLocked(), nil)
     }
@@ -546,6 +723,7 @@ public final class SwitchManager: @unchecked Sendable {
     private func cleanupKeepAwakeResourcesLocked() {
         expiryWorkItem?.cancel()
         expiryWorkItem = nil
+        expiryTimerID = nil
         powerSourceMonitor.stopObserving()
         if keepAwakeAssertionID != 0 {
             assertionControl.releaseAssertion(keepAwakeAssertionID)
@@ -578,7 +756,7 @@ public final class SwitchManager: @unchecked Sendable {
         }
         // 隐藏桌面即 CreateDesktop = false
         guard finder.write("CreateDesktop", value: !hidden) else { return currentHidden }
-        finder.restart()
+        guard finder.restartWithStatus() else { return finder.isDesktopHidden() }
         return finder.isDesktopHidden()
     }
 
@@ -589,7 +767,7 @@ public final class SwitchManager: @unchecked Sendable {
 
         // 隐藏桌面即 CreateDesktop = false；写入值等于当前“已隐藏”状态取反后的目标反面。
         guard finder.write("CreateDesktop", value: currentHidden) else { return currentHidden }
-        finder.restart()
+        _ = finder.restartWithStatus()
         return finder.isDesktopHidden()
     }
 
@@ -601,13 +779,15 @@ public final class SwitchManager: @unchecked Sendable {
         let currentVisible = finder.isHiddenFilesVisible()
 
         guard finder.write("AppleShowAllFiles", value: !currentVisible) else { return currentVisible }
-        finder.restart()
+        _ = finder.restartWithStatus()
         return finder.isHiddenFilesVisible()
     }
 
     // MARK: - 4. 黑暗模式 (Dark Mode)
 
     public func toggleDarkMode() -> Bool {
+        darkModeLock.lock()
+        defer { darkModeLock.unlock() }
         let current = darkMode.isDarkModeActive()
         let target = !current
         guard darkMode.setDarkMode(target) else {

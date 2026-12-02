@@ -331,14 +331,17 @@ final class Stage2CoreTests: XCTestCase {
     }
 
     func testHardwareMathEnergyPowerValidatesPlausibleWattRange() {
-        let tooLow: [(name: String, value: Int64, unit: String)] = [
+        let lowLoad: [(name: String, value: Int64, unit: String)] = [
             ("CPU Energy", 10_000, "uJ"),           // 0.01 W < 0.05 W
-            ("GPU Energy", 10_000, "uJ")            // 0.01 W < 0.05 W
+            ("GPU Energy", 10_000, "uJ")            // 0.01 W (idle GPU 0.00–0.04 W remains valid)
         ]
-        let lowReading = HardwareMath.energyPower(channels: tooLow, elapsed: 1.0)
+        let lowReading = HardwareMath.energyPower(channels: lowLoad, elapsed: 1.0)
         XCTAssertNil(lowReading.cpuPowerWatts)
-        XCTAssertNil(lowReading.gpuPowerWatts)
+        XCTAssertEqual(lowReading.gpuPowerWatts ?? -1, 0.01, accuracy: 0.0001)
         XCTAssertNil(lowReading.socPowerWatts)
+
+        let negativeGPU = HardwareMath.energyPower(channels: [("GPU Energy", -10_000, "uJ")], elapsed: 1.0)
+        XCTAssertNil(negativeGPU.gpuPowerWatts)
 
         let tooHigh: [(name: String, value: Int64, unit: String)] = [
             ("CPU Energy", 300_000, "mJ")           // 300 W > 250 W

@@ -304,7 +304,7 @@ actor SystemBrightnessHardware: BrightnessHardware {
         let online = onlineIDs()
         let recovering = previousTargets.keys.filter { power.hasRecovery($0) }
         let ids = Array(Set(online + recovering)).sorted { CGDisplayIsBuiltin($0) > CGDisplayIsBuiltin($1) }
-        blackout.reconcile(online: online)
+        blackout.reconcile(online: online, preserving: Set(recovering))
         let endpoints = externalEndpoints()
         let displays = ids.map { id in
             let key = online.contains(id) ? identity(id) : previousTargets[id]!.identity

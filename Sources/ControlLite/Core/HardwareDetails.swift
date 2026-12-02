@@ -155,7 +155,7 @@ enum HardwareMath {
     }
     static func joules(_ value: Int64, unit: String) -> Double? {
         guard value >= 0 else { return nil }
-        let divisors: [String: Double] = ["j": 1, "mj": 1e3, "uj": 1e6, "µj": 1e6, "nj": 1e9, "pj": 1e12]
+        let divisors: [String: Double] = ["j": 1, "mj": 1e3, "uj": 1e6, "µj": 1e6, "μj": 1e6, "nj": 1e9, "pj": 1e12]
         guard let divisor = divisors[unit.trimmingCharacters(in: .whitespaces).lowercased()] else { return nil }
         return Double(value) / divisor
     }
@@ -180,23 +180,20 @@ enum HardwareMath {
             }
         }
 
-        func validatedWatts(_ joules: Double, present: Bool) -> Double? {
+        func validatedWatts(_ joules: Double, present: Bool, minWatts: Double = 0.05) -> Double? {
             guard present else { return nil }
             let watts = joules / elapsed
-            return watts.isFinite && (0.05...250.0).contains(watts) ? watts : nil
+            return watts.isFinite && watts >= minWatts && watts <= 250.0 ? watts : nil
         }
 
-        let aneWatts: Double? = hasANE ? {
-            let watts = aneJ / elapsed
-            return watts.isFinite && watts >= 0 && watts <= 250.0 ? watts : nil
-        }() : nil
+        let aneWatts: Double? = validatedWatts(aneJ, present: hasANE, minWatts: 0.0)
 
         let socPresent = hasCPU || hasGPU || hasANE || hasDRAM
         let socJoules = (hasCPU ? cpuJ : 0) + (hasGPU ? gpuJ : 0) + (hasANE ? aneJ : 0) + (hasDRAM ? dramJ : 0)
 
         return EnergyPowerReading(
             cpuPowerWatts: validatedWatts(cpuJ, present: hasCPU),
-            gpuPowerWatts: validatedWatts(gpuJ, present: hasGPU),
+            gpuPowerWatts: validatedWatts(gpuJ, present: hasGPU, minWatts: 0.0),
             aneWatts: aneWatts,
             dramPowerWatts: validatedWatts(dramJ, present: hasDRAM),
             socPowerWatts: validatedWatts(socJoules, present: socPresent)

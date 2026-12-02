@@ -40,6 +40,17 @@ final class FollowingBrightnessTransition: Sendable {
                 return true
             }
         }
+        if Thread.isMainThread {
+            return state.withLock { state in
+                guard !state.stopped else { return false }
+                state.target = value
+                state.failed = false
+                if state.worker == nil {
+                    state.worker = Task.detached { [self] in await runImmediate() }
+                }
+                return true
+            }
+        }
         let canProceed = state.withLock { state -> Bool in
             guard !state.stopped else { return false }
             state.target = value
@@ -56,6 +67,32 @@ final class FollowingBrightnessTransition: Sendable {
                 state.worker = Task.detached { [self] in await run() }
             }
             return !state.failed
+        }
+    }
+
+    private func runImmediate() async {
+        while let next = state.withLock({ state -> Double? in
+            guard !state.stopped, !state.failed else {
+                state.worker = nil
+                return nil
+            }
+            return state.target
+        }) {
+            let ok = apply(next)
+            let done = state.withLock { state -> Bool in
+                guard !state.stopped else {
+                    state.worker = nil
+                    return true
+                }
+                state.failed = !ok
+                if ok { state.value = next }
+                if state.failed || state.value == state.target {
+                    state.worker = nil
+                    return true
+                }
+                return false
+            }
+            if done { break }
         }
     }
 

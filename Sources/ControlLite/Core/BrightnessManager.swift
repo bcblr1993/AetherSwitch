@@ -116,6 +116,12 @@ public final class BrightnessManager: ObservableObject {
             defaults.set(followExternalDisplays, forKey: Self.followExternalDisplaysKey)
         }
     }
+    private struct NativeTransitionGuard {
+        var from: Double
+        let target: Double
+        let expiresAt: ContinuousClock.Instant
+    }
+
     private let hardware: any BrightnessHardware
     private let defaults: UserDefaults
     private let coalescingDelay: Duration
@@ -123,6 +129,7 @@ public final class BrightnessManager: ObservableObject {
     private var pendingSourceID: UInt32?
     private var pendingDisplayValues: [CGDirectDisplayID: Double] = [:]
     private var activePerDisplayID: CGDirectDisplayID?
+    private var nativeTransitionGuards: [CGDirectDisplayID: NativeTransitionGuard] = [:]
     private var needsRefresh = false
     private var needsNativeRead = false
     private var forwardedNativeValues: [UInt32: Double] = [:]
@@ -133,6 +140,7 @@ public final class BrightnessManager: ObservableObject {
     private var nativeObserver: SystemBrightnessObserver?
     private var systemObservationStopped = false
     private var forceExternalWrite = false
+    private var forcePerDisplayWriteIDs: Set<CGDirectDisplayID> = []
     private var scheduledNativeIDs: Set<UInt32> = []
 
     init(
@@ -185,6 +193,8 @@ public final class BrightnessManager: ObservableObject {
         }
         pendingDisplayValues.removeAll()
         next.pendingDisplayOverrides.removeAll()
+        nativeTransitionGuards.removeAll()
+        forcePerDisplayWriteIDs.removeAll()
         pendingValue = value
         pendingSourceID = nil
         next.value = value
@@ -203,6 +213,11 @@ public final class BrightnessManager: ObservableObject {
         let scheduled = hardware.updateBrightnessTarget(clamped, displays: [targetDisplay])
         var next = snapshot
         if targetDisplay.control == .native && scheduled.contains(displayID) {
+            nativeTransitionGuards[displayID] = NativeTransitionGuard(
+                from: targetDisplay.value ?? clamped,
+                target: clamped,
+                expiresAt: .now + .milliseconds(1500)
+            )
             next.displays[index].value = clamped
             next.displays[index].issue = nil
             forwardedNativeValues[displayID] = clamped
@@ -213,6 +228,13 @@ public final class BrightnessManager: ObservableObject {
             }
             snapshot = next
             return
+        }
+        if targetDisplay.control == .native {
+            nativeTransitionGuards[displayID] = NativeTransitionGuard(
+                from: targetDisplay.value ?? clamped,
+                target: clamped,
+                expiresAt: .now + .milliseconds(1500)
+            )
         }
         pendingDisplayValues[displayID] = clamped
         next.pendingDisplayOverrides[displayID] = clamped
@@ -226,9 +248,15 @@ public final class BrightnessManager: ObservableObject {
     func setBacklightOffAtZero(_ enabled: Bool) {
         DisplayBacklightControl.shared.enabled = enabled
         backlightOffAtZero = enabled
-        if snapshot.value == 0 {
-            forceExternalWrite = true
-            setBrightness(0)
+        let zeroExternalIDs = snapshot.displays.compactMap { display -> CGDirectDisplayID? in
+            guard display.control == .ddc, display.isControllable else { return nil }
+            let effectiveValue = pendingDisplayValues[display.id] ?? display.value
+            return effectiveValue == 0 ? display.id : nil
+        }
+        guard !zeroExternalIDs.isEmpty else { return }
+        for id in zeroExternalIDs {
+            forcePerDisplayWriteIDs.insert(id)
+            setDisplayBrightness(0, for: id)
         }
     }
 
@@ -260,6 +288,8 @@ public final class BrightnessManager: ObservableObject {
         pendingSourceID = nil
         pendingDisplayValues.removeAll()
         activePerDisplayID = nil
+        nativeTransitionGuards.removeAll()
+        forcePerDisplayWriteIDs.removeAll()
         snapshot.pendingDisplayOverrides.removeAll()
         scheduledNativeIDs = []
         brightnessSubscription = nil
@@ -353,10 +383,11 @@ public final class BrightnessManager: ObservableObject {
                     snapshot.pendingDisplayOverrides.removeValue(forKey: targetDisplay.id)
                     continue
                 }
+                let forceDisplayWrite = forcePerDisplayWriteIDs.remove(targetDisplay.id) != nil
                 let reachingZero = requestedValue == 0 && targetDisplay.value != 0
                 let recovering = requestedValue > 0 && (targetDisplay.value == 0 || targetDisplay.isSoftwareBlackout || targetDisplay.isBacklightOff)
                 let needsBlackout = targetDisplay.control == .ddc && requestedValue == 0 && !targetDisplay.isSoftwareBlackout && !targetDisplay.isBacklightOff
-                let shouldWrite = targetDisplay.control == .native || targetDisplay.issue != nil ||
+                let shouldWrite = forceDisplayWrite || targetDisplay.control == .native || targetDisplay.issue != nil ||
                     abs((targetDisplay.value ?? -1) - requestedValue) >= 0.005 || reachingZero || recovering || needsBlackout
                 if shouldWrite {
                     activePerDisplayID = targetDisplay.id
@@ -389,16 +420,36 @@ public final class BrightnessManager: ObservableObject {
         needsNativeRead = false
         let readings = await hardware.readNativeBrightness(displays: snapshot.displays)
         guard !systemObservationStopped else { return }
+        let now = ContinuousClock.now
+        var guardedIDs: Set<CGDirectDisplayID> = []
+        for display in readings {
+            guard let value = display.value, var guardWindow = nativeTransitionGuards[display.id] else { continue }
+            if now >= guardWindow.expiresAt || abs(value - guardWindow.target) < 0.005 {
+                nativeTransitionGuards.removeValue(forKey: display.id)
+                continue
+            }
+            let lower = min(guardWindow.from, guardWindow.target) - 0.02
+            let upper = max(guardWindow.from, guardWindow.target) + 0.02
+            if value >= lower && value <= upper {
+                guardWindow.from = value
+                nativeTransitionGuards[display.id] = guardWindow
+                guardedIDs.insert(display.id)
+            } else {
+                nativeTransitionGuards.removeValue(forKey: display.id)
+            }
+        }
         // An app drag owns the target until it completes. Its own system
         // notification must neither rewind the thumb nor cause a write loop.
         if pendingValue == nil || pendingSourceID != nil {
             let changed = readings.first { display in
-                guard pendingDisplayValues[display.id] == nil, activePerDisplayID != display.id else { return false }
+                guard !guardedIDs.contains(display.id),
+                      pendingDisplayValues[display.id] == nil,
+                      activePerDisplayID != display.id else { return false }
                 guard let value = display.value, let previous = forwardedNativeValues[display.id] else { return false }
                 return abs(value - previous) >= 0.005 ||
                     (value != previous && (value == 0 || previous == 0))
             }
-            for display in readings where pendingDisplayValues[display.id] == nil && activePerDisplayID != display.id {
+            for display in readings where !guardedIDs.contains(display.id) && pendingDisplayValues[display.id] == nil && activePerDisplayID != display.id {
                 if let index = snapshot.displays.firstIndex(where: { $0.id == display.id }) {
                     snapshot.displays[index] = display
                 }

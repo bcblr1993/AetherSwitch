@@ -116,6 +116,17 @@ public final class AccessoryBatteryMonitor: @unchecked Sendable {
         return parseIOPS(descriptions)
     }
 
+    static func drainIterator(
+        _ next: () -> UInt32,
+        release: (UInt32) -> Void,
+        visit: (UInt32) -> Void
+    ) {
+        while case let service = next(), service != 0 {
+            defer { release(service) }
+            visit(service)
+        }
+    }
+
     public static func readIORegistryAccessories() -> [AccessoryBattery] {
         let serviceClasses = [
             "AppleDeviceManagementHIDEventService",
@@ -129,16 +140,17 @@ public final class AccessoryBatteryMonitor: @unchecked Sendable {
                 continue
             }
             defer { IOObjectRelease(iterator) }
-            var service = IOIteratorNext(iterator)
-            while service != 0 {
-                defer { IOObjectRelease(service) }
-                var rawProps: Unmanaged<CFMutableDictionary>?
-                if IORegistryEntryCreateCFProperties(service, &rawProps, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-                   let dict = rawProps?.takeRetainedValue() as? [String: Any] {
-                    entries.append(dict)
+            drainIterator(
+                { IOIteratorNext(iterator) },
+                release: { IOObjectRelease($0) },
+                visit: { service in
+                    var rawProps: Unmanaged<CFMutableDictionary>?
+                    if IORegistryEntryCreateCFProperties(service, &rawProps, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                       let dict = rawProps?.takeRetainedValue() as? [String: Any] {
+                        entries.append(dict)
+                    }
                 }
-                service = IOIteratorNext(iterator)
-            }
+            )
         }
         return parseIORegistry(entries)
     }
@@ -295,23 +307,50 @@ public final class AccessoryBatteryMonitor: @unchecked Sendable {
         var indexByID: [String: Int] = [:]
         var indexByName: [String: Int] = [:]
 
+        func isPartScoped(_ id: String) -> Bool {
+            id.contains("#")
+        }
+
+        func isFallbackNameID(_ id: String, normalizedName: String) -> Bool {
+            id == "unknown" || id == normalizedName
+        }
+
         for item in items {
             let normalizedID = normalizeIdentifier(item.id)
             let normalizedName = normalizeName(item.name)
+            let nameMatchIndex: Int? = {
+                guard !isPartScoped(normalizedID),
+                      let candidate = indexByName[normalizedName] else {
+                    return nil
+                }
+                let existing = result[candidate]
+                guard !isPartScoped(existing.id) else {
+                    return nil
+                }
+                let itemFallback = isFallbackNameID(normalizedID, normalizedName: normalizedName)
+                let existingFallback = isFallbackNameID(existing.id, normalizedName: normalizedName)
+                return (itemFallback || existingFallback) ? candidate : nil
+            }()
 
-            if let existingIndex = indexByID[normalizedID] ?? indexByName[normalizedName] {
+            if let existingIndex = indexByID[normalizedID] ?? nameMatchIndex {
                 let existing = result[existingIndex]
                 let mergedCategory = existing.category == .other ? item.category : existing.category
                 let mergedCharging = existing.isCharging || item.isCharging
+                let preferredID = isFallbackNameID(existing.id, normalizedName: normalizedName) && !isFallbackNameID(normalizedID, normalizedName: normalizedName)
+                    ? normalizedID
+                    : existing.id
                 result[existingIndex] = AccessoryBattery(
-                    id: existing.id,
+                    id: preferredID,
                     name: existing.name,
                     category: mergedCategory,
                     percent: existing.percent,
                     isCharging: mergedCharging
                 )
+                indexByID[preferredID] = existingIndex
                 indexByID[normalizedID] = existingIndex
-                indexByName[normalizedName] = existingIndex
+                if !isPartScoped(preferredID) {
+                    indexByName[normalizedName] = existingIndex
+                }
             } else {
                 let newIndex = result.count
                 let canonicalItem = AccessoryBattery(
@@ -323,7 +362,9 @@ public final class AccessoryBatteryMonitor: @unchecked Sendable {
                 )
                 result.append(canonicalItem)
                 indexByID[normalizedID] = newIndex
-                indexByName[normalizedName] = newIndex
+                if !isPartScoped(normalizedID) {
+                    indexByName[normalizedName] = newIndex
+                }
             }
         }
 

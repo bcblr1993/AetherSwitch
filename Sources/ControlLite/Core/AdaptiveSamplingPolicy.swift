@@ -136,6 +136,7 @@ public final class AdaptiveSamplingObserver: @unchecked Sendable {
     private let notificationCenter: NotificationCenter
     private let conditionsProvider: @Sendable () -> AdaptiveSamplingConditions
     private var observerTokens: [NSObjectProtocol] = []
+    private var isStopped = false
 
     public var currentConditions: AdaptiveSamplingConditions {
         conditionsProvider()
@@ -151,6 +152,12 @@ public final class AdaptiveSamplingObserver: @unchecked Sendable {
 
         let handler: @Sendable (Notification) -> Void = { [weak self] _ in
             guard let self else { return }
+            let stopped: Bool = {
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                return self.isStopped
+            }()
+            guard !stopped else { return }
             onChange(self.conditionsProvider())
         }
 
@@ -168,8 +175,14 @@ public final class AdaptiveSamplingObserver: @unchecked Sendable {
         )
 
         lock.lock()
-        observerTokens = [thermalToken, powerToken]
-        lock.unlock()
+        if isStopped {
+            lock.unlock()
+            notificationCenter.removeObserver(thermalToken)
+            notificationCenter.removeObserver(powerToken)
+        } else {
+            observerTokens = [thermalToken, powerToken]
+            lock.unlock()
+        }
     }
 
     deinit {
@@ -179,6 +192,7 @@ public final class AdaptiveSamplingObserver: @unchecked Sendable {
     /// 主动停止监听并移除全部 `NotificationCenter` 观察者（幂等）。
     public func stop() {
         lock.lock()
+        isStopped = true
         let tokens = observerTokens
         observerTokens.removeAll(keepingCapacity: false)
         lock.unlock()
