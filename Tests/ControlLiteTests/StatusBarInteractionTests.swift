@@ -80,8 +80,10 @@ final class StatusBarInteractionTests: XCTestCase {
         ) else {
             return nil
         }
+        drainPostedEvents()
         NSApplication.shared.postEvent(event, atStart: true)
-        _ = NSApplication.shared.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true)
+        let mask = NSEvent.EventTypeMask(rawValue: 1 << type.rawValue)
+        _ = NSApplication.shared.nextEvent(matching: mask, until: nil, inMode: .default, dequeue: true)
         return event
     }
 
@@ -102,8 +104,10 @@ final class StatusBarInteractionTests: XCTestCase {
 
         let button = try XCTUnwrap(item.button)
         let window = try XCTUnwrap(button.window)
+        XCTAssertTrue(button.isEnabled, "Status bar button must be enabled for clicks")
+        XCTAssertTrue(button.target === delegate, "Status bar button must target AppDelegate")
         _ = postAndSetCurrentMouseEvent(type: .leftMouseUp, modifiers: [], in: window)
-        button.performClick(nil)
+        XCTAssertTrue(button.sendAction(button.action, to: button.target))
         drainPostedEvents()
     }
 
