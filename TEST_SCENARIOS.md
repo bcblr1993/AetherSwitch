@@ -16,8 +16,9 @@
 | **TC-06** | `testCurrentStatesQuery` | 校验 4 大开关初始系统状态读取 | 正确获取当前常亮断言、桌面显隐、隐藏文件与深色模式状态 |
 | **TC-07** | `testKeepAwakeAssertionLifecycle` | 校验 IOKit 电源断言的申请与释放闭环 | 激活时获得有效 `assertionID`，释放时清零且不报错 |
 | **TC-08** | `StatusBarInteractionTests` | 校验 macOS 14/15 标准按钮路径与 macOS 26/27 Scene 路径 | 双栈自适应通过，左键开合面板、右键/Ctrl+左键菜单与零高度自愈正常 |
-| **TC-09** | `scripts/verify_popover_memory.py` | 逐页遍历概览与全部详情页、同开菜单栏外观设置与 Sparkle 并关闭回收 | `sampledMaximumMB`、`postCloseFootprintMB` 与 `processPeakMB` 全部 **≤ 50.0 MB** |
-| **TC-10** | `scripts/monitor_endurance.sh` | 折叠态连续监测内核累计 CPU 时间、内存峰值与主线程响应 | 连续监测间隔内核累计 CPU **≤ 0.1%**，Physical Footprint 实时与峰值 **≤ 50 MB** |
+| **TC-09** | `scripts/verify_popover_memory.py` | 中英文（`--lang zh-Hans` / `--lang en`）逐页遍历概览、全部详情页、关于页与多屏亮度抽屉，同开菜单栏外观设置与 Sparkle 并关闭回收 | `sampledMaximumMB`、`postCloseFootprintMB` 与 `processPeakMB` 全部 **≤ 50.0 MB**，关闭后 `popoverOpen == false` |
+| **TC-10** | `scripts/monitor_endurance.sh` | 折叠态精确匹配进程 PID 连续监测内核累计 CPU 时间、内存峰值与主线程响应 | 连续监测间隔内核累计 CPU **≤ 0.1%**，Physical Footprint 实时与峰值 **≤ 50 MB** |
+| **TC-11** | `swift test -Xswiftc -warnings-as-errors` | `macOS 14.0+` / Swift 6 零警告全量单元测试（纯内存 `InMemoryUserDefaults` 隔离） | 0 警告、0 失败，宿主机 `~/Library/Preferences/` 与 `/tmp/` 零测试残留 |
 
 ---
 
