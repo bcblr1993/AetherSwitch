@@ -20,20 +20,22 @@ private final class SampleCoalescingProbe: @unchecked Sendable {
 }
 
 final class ReviewImprovementsTests: XCTestCase {
+    private func burnThreadCPUNanoseconds(_ minimumDelta: UInt64 = 3_000_000) {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        var acc: UInt64 = 1
+        while clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) &- start < minimumDelta {
+            acc &+= 1
+            if acc == 0 { break }
+        }
+    }
+
     @MainActor
     func testInFlightSamplingQueuesFollowUpTickWhenTabChanges() async {
-        let state = AppState.shared
-        let originalTab = state.selectedTab
-        let originalPopover = state.isPopoverOpen
-        let originalMetrics = state.metrics
-        let originalSwitches = state.switches
-
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         let probe = SampleCoalescingProbe()
 
         state.isPopoverOpen = true
         state.selectedTab = "overview"
-        // Drain any initial tick before installing override
-        try? await Task.sleep(for: .milliseconds(50))
 
         state.sampleOverride = { full, tab, _, _ in
             probe.record(tab)
@@ -44,9 +46,6 @@ final class ReviewImprovementsTests: XCTestCase {
         defer {
             state.sampleOverride = nil
             probe.allowFirstToFinish.signal()
-            state.isPopoverOpen = originalPopover
-            state.selectedTab = originalTab
-            state.updateForSnapshot(metrics: originalMetrics, switches: originalSwitches)
         }
 
         // Start first tick ("overview") and wait until it is in flight on background thread
@@ -84,13 +83,7 @@ final class ReviewImprovementsTests: XCTestCase {
 
     @MainActor
     func testMoveMetricSkipsHiddenMetricsInMenuBarSettings() throws {
-        let state = AppState.shared
-        let originalPrefs = state.menuBarPreferences
-        let originalVisible = state.menuBarMetrics
-        defer {
-            state.menuBarPreferences = originalPrefs
-            state.menuBarMetrics = originalVisible
-        }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
 
         var prefs = MenuBarPreferences()
         prefs.order = [.cpu, .gpu, .ram, .disk, .network]
@@ -98,7 +91,7 @@ final class ReviewImprovementsTests: XCTestCase {
         // Hide GPU so RAM is visually adjacent to CPU
         state.menuBarMetrics = [.cpu, .ram, .disk, .network]
 
-        let controller = MenuBarSettingsController()
+        let controller = MenuBarSettingsController(state: state)
         defer { controller.close() }
         let content = try XCTUnwrap(controller.window?.contentView)
 
@@ -125,7 +118,7 @@ final class ReviewImprovementsTests: XCTestCase {
     }
 
     func testSelectDiskAndNetworkDoNotBlockWhenSampleLockIsHeld() {
-        let monitor = SystemMonitor.shared
+        let monitor = SystemMonitor(defaults: InMemoryUserDefaults())
         let locked = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
 
@@ -216,7 +209,7 @@ final class ReviewImprovementsTests: XCTestCase {
     }
 
     func testSelectedDiskVolumePersistsAcrossOverviewAndFoldedMenuBarSampling() {
-        let monitor = SystemMonitor.shared
+        let monitor = SystemMonitor(defaults: InMemoryUserDefaults())
         defer {
             monitor.clearCachedDiskVolumesForTesting()
             monitor.selectDisk(path: "/")
@@ -251,18 +244,18 @@ final class ReviewImprovementsTests: XCTestCase {
         let first = sampler.sampleOverview(now: t0)
         XCTAssertTrue(first.cpu.pending)
 
-        usleep(50_000)
+        burnThreadCPUNanoseconds()
         let cpuDetail = sampler.sample(.cpu, now: t0 + 1.0)
         XCTAssertTrue(cpuDetail.available, "Switching from overview to CPU tab must reuse existing baseline instead of resetting")
         XCTAssertFalse(cpuDetail.pending)
         XCTAssertFalse(cpuDetail.items.isEmpty)
 
-        usleep(50_000)
+        burnThreadCPUNanoseconds()
         let diskDetail = sampler.sample(.disk, now: t0 + 2.0)
         XCTAssertTrue(diskDetail.available, "Switching from CPU to Disk tab must reuse existing baseline")
         XCTAssertFalse(diskDetail.pending)
 
-        usleep(50_000)
+        burnThreadCPUNanoseconds()
         let backToOverview = sampler.sampleOverview(now: t0 + 3.0)
         XCTAssertTrue(backToOverview.cpu.available, "Switching back to Overview must reuse existing baseline")
         XCTAssertFalse(backToOverview.cpu.pending)
@@ -306,7 +299,7 @@ final class ReviewImprovementsTests: XCTestCase {
     }
 
     func testFoldedModeWithoutTemperatureReleasesSMCTemperatureSensor() {
-        let monitor = SystemMonitor.shared
+        let monitor = SystemMonitor(defaults: InMemoryUserDefaults())
         _ = monitor.sample(fullMetrics: true, activeTab: "cpu")
         _ = monitor.sample(fullMetrics: false, visibleMetrics: [.cpu, .ram])
         XCTAssertEqual(TemperatureSensor.activeInstanceCount, 0, "AppleSMC connection must be closed when folded and temperature metric is not visible")
@@ -334,11 +327,10 @@ final class ReviewImprovementsTests: XCTestCase {
     }
 
     func testDisplayBacklightReadQueriesDoNotBlockWhileVerifySleeps() {
-        let suite = "AetherSwitch.PowerConcurrency.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let enteredVerify = DispatchSemaphore(value: 0)
+        let releaseVerify = DispatchSemaphore(value: 0)
         let readCount = OSAllocatedUnfairLock(initialState: 0)
         let link = DisplayBacklightLink(
             identity: .init(vendor: 10, product: 20, serial: 30),
@@ -350,7 +342,7 @@ final class ReviewImprovementsTests: XCTestCase {
                 }
                 if step == 1 { return 1 } // Initial read before write(4)
                 enteredVerify.signal()
-                Thread.sleep(forTimeInterval: 0.25)
+                _ = releaseVerify.wait(timeout: .now() + 2)
                 return 4
             },
             write: { _ in true }
@@ -368,6 +360,7 @@ final class ReviewImprovementsTests: XCTestCase {
         _ = power.hasRecovery(7)
         _ = power.isOff(7)
         let elapsedMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        releaseVerify.signal()
         _ = done.wait(timeout: .now() + 2)
 
         XCTAssertLessThan(elapsedMs, 30, "hasRecovery/isOff must not block on slow I2C verification sleep (took \(elapsedMs)ms)")
@@ -375,18 +368,12 @@ final class ReviewImprovementsTests: XCTestCase {
 
     @MainActor
     func testPanelPreferredHeightRecoversAfterTemporaryErrorBannerClears() {
-        let state = AppState.shared
-        let originalTab = state.selectedTab
-        let originalError = state.switchError
-        defer {
-            state.switchError = originalError
-            state.selectedTab = originalTab
-        }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         state.showAbout = false
         state.selectedTab = "overview"
         state.switchError = nil
 
-        let controller = NativePanelController(maximumHeight: 900)
+        let controller = NativePanelController(state: state, maximumHeight: 900)
         _ = controller.view
         let baselineHeight = controller.preferredContentSize.height
         XCTAssertEqual(baselineHeight, 800, accuracy: 1.0)
@@ -401,13 +388,7 @@ final class ReviewImprovementsTests: XCTestCase {
 
     @MainActor
     func testOverviewAccessibilityDoesNotReportMemoryProcessesAsPendingWhenReady() {
-        let state = AppState.shared
-        let originalTab = state.selectedTab
-        let originalMetrics = state.metrics
-        defer {
-            state.selectedTab = originalTab
-            state.updateForSnapshot(metrics: originalMetrics, switches: state.switches)
-        }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         var m = SystemMetrics()
         m.topProcessesAvailable = true
         m.topProcessesPending = true // CPU still waiting for second tick
@@ -417,7 +398,7 @@ final class ReviewImprovementsTests: XCTestCase {
         state.selectedTab = "overview"
         state.updateForSnapshot(metrics: m, switches: state.switches)
 
-        let controller = NativePanelController()
+        let controller = NativePanelController(state: state)
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let values = descendants(controller.view)
             .filter { $0.isAccessibilityElement() && $0.accessibilityLabel() == "高占用进程" }
@@ -427,19 +408,13 @@ final class ReviewImprovementsTests: XCTestCase {
 
     @MainActor
     func testMenuBarSettingsMetricOrderPopupReflectsCurrentOrder() throws {
-        let state = AppState.shared
-        let originalPrefs = state.menuBarPreferences
-        let originalVisible = state.menuBarMetrics
-        defer {
-            state.menuBarPreferences = originalPrefs
-            state.menuBarMetrics = originalVisible
-        }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         var prefs = MenuBarPreferences()
         prefs.order = [.cpu, .gpu, .ram, .disk, .temperature, .network]
         state.menuBarPreferences = prefs
         state.menuBarMetrics = Set(MenuBarMetric.allCases)
 
-        let controller = MenuBarSettingsController()
+        let controller = MenuBarSettingsController(state: state)
         defer { controller.close() }
         let content = try XCTUnwrap(controller.window?.contentView)
         func controls(_ view: NSView) -> [NSControl] {

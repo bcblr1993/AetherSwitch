@@ -36,13 +36,10 @@ private actor MultiDisplayBrightnessHardware: BrightnessHardware {
 
 @MainActor
 final class Stage3UIAndPowerGuardTests: XCTestCase {
-    private var suiteName: String!
     private var isolatedDefaults: UserDefaults!
 
     override func setUp() async throws {
-        let name = "com.aethernative.aetherswitch.stage3ui.\(UUID().uuidString)"
-        suiteName = name
-        isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        isolatedDefaults = InMemoryUserDefaults()
         L10n.overrideLanguageForTesting = nil
         L10n.simulateMissingBundleForTesting = false
         L10n.resetCachesForTesting()
@@ -52,11 +49,7 @@ final class Stage3UIAndPowerGuardTests: XCTestCase {
         L10n.overrideLanguageForTesting = nil
         L10n.simulateMissingBundleForTesting = false
         L10n.resetCachesForTesting()
-        if let suiteName {
-            isolatedDefaults?.removePersistentDomain(forName: suiteName)
-        }
         isolatedDefaults = nil
-        suiteName = nil
     }
 
     private func descendants(_ view: NSView) -> [NSView] {

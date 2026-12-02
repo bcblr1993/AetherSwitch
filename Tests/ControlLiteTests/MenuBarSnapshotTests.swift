@@ -3,9 +3,14 @@ import AppKit
 @testable import ControlLite
 
 final class MenuBarSnapshotTests: XCTestCase {
-    /// 在浅色 / 深色菜单栏背景上渲染 Stats 样式状态栏与品牌图标，输出到 /tmp 供人工检查。
+    /// 在浅色 / 深色菜单栏背景上渲染 Stats 样式状态栏与品牌图标，写入临时目录并在结束后清理。
     @MainActor
     func testMenuBarRendersInBothAppearances() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aetherswitch-menubar-snapshot-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         var metrics = SystemMetrics()
         metrics.cpuUsage = 36
         metrics.gpuUsage = 55
@@ -34,6 +39,8 @@ final class MenuBarSnapshotTests: XCTestCase {
                 canvas.layer?.backgroundColor = (dark ? NSColor(calibratedWhite: 0.14, alpha: 1) : NSColor(calibratedWhite: 0.93, alpha: 1)).cgColor
                 canvas.addSubview(view)
                 let window = NSWindow(contentRect: canvas.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.contentView = nil; window.close() }
                 window.appearance = appearance
                 window.contentView = canvas
                 canvas.layoutSubtreeIfNeeded()
@@ -44,20 +51,23 @@ final class MenuBarSnapshotTests: XCTestCase {
                 let layerImage = contents as! CGImage
                 XCTAssertGreaterThan(layerImage.width, 0); XCTAssertGreaterThan(layerImage.height, 0)
                 let layerBitmap = NSBitmapImageRep(cgImage: layerImage)
-                try XCTUnwrap(layerBitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "/tmp/aetherswitch-menubar-layer-\(name)-\(dark ? "dark" : "light").png"))
+                try XCTUnwrap(layerBitmap.representation(using: .png, properties: [:])).write(to: tempDir.appendingPathComponent("aetherswitch-menubar-layer-\(name)-\(dark ? "dark" : "light").png"))
                 let bitmap = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
                 canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
                 let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                try data.write(to: URL(fileURLWithPath: "/tmp/aetherswitch-menubar-\(name)-\(dark ? "dark" : "light").png"))
+                try data.write(to: tempDir.appendingPathComponent("aetherswitch-menubar-\(name)-\(dark ? "dark" : "light").png"))
             }
         }
     }
 
     @MainActor
     func testWidgetsAndSettingsRenderInBothAppearances() throws {
-        let state = AppState.shared
-        let original = state.menuBarPreferences, originalMetrics = state.metrics, originalVisible = state.menuBarMetrics
-        defer { state.menuBarPreferences = original; state.updateForSnapshot(metrics: originalMetrics, switches: state.switches); state.menuBarMetrics = originalVisible }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aetherswitch-widgets-snapshot-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         var metrics = SystemMetrics(); metrics.cpuUsage = 25; metrics.gpuAvailable = true; metrics.gpuUsage = 68; metrics.ramPercent = 86; metrics.diskPercent = 100
         metrics.netUploadBytesSec = 24 * 1024; metrics.netDownloadBytesSec = 83 * 1024
         state.updateForSnapshot(metrics: metrics, switches: state.switches); state.menuBarMetrics = Set(MenuBarMetric.allCases)
@@ -67,12 +77,12 @@ final class MenuBarSnapshotTests: XCTestCase {
                 for metric in MenuBarMetric.allCases where metric != .network { preferences[metric].widget = widget }
                 let view = MenuBarStatusView(frame: NSRect(x: 0, y: 0, width: MenuBarStatusView.width(for: state.menuBarMetrics, preferences: preferences, metrics: metrics), height: 24))
                 view.metrics = metrics; view.preferences = preferences
-                try snapshot(view, name: "\(widget.rawValue)-\(dark ? "dark" : "light")", dark: dark)
+                try snapshot(view, name: "\(widget.rawValue)-\(dark ? "dark" : "light")", dark: dark, directory: tempDir)
             }
             state.menuBarPreferences = MenuBarPreferences()
-            let settings = MenuBarSettingsController()
+            let settings = MenuBarSettingsController(state: state)
             defer { settings.close() }
-            try snapshot(try XCTUnwrap(settings.window?.contentView), name: "settings-\(dark ? "dark" : "light")", dark: dark)
+            try snapshot(try XCTUnwrap(settings.window?.contentView), name: "settings-\(dark ? "dark" : "light")", dark: dark, directory: tempDir)
         }
     }
 
@@ -98,7 +108,7 @@ final class MenuBarSnapshotTests: XCTestCase {
     }
 
     @MainActor
-    private func snapshot(_ view: NSView, name: String, dark: Bool) throws {
+    private func snapshot(_ view: NSView, name: String, dark: Bool, directory: URL) throws {
         let appearance = try XCTUnwrap(NSAppearance(named: dark ? .darkAqua : .aqua))
         let canvas = MenuBarSnapshotBackground(frame: view.frame)
         view.frame.origin = .zero; canvas.addSubview(view)
@@ -109,7 +119,7 @@ final class MenuBarSnapshotTests: XCTestCase {
         canvas.layoutSubtreeIfNeeded(); canvas.displayIfNeeded()
         let bitmap = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
         appearance.performAsCurrentDrawingAppearance { canvas.cacheDisplay(in: canvas.bounds, to: bitmap) }
-        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "/tmp/aetherswitch-menubar-\(name).png"))
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("aetherswitch-menubar-\(name).png"))
     }
 
     func testBrandGlyphTemplateImage() throws {

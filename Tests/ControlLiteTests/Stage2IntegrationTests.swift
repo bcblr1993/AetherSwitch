@@ -82,23 +82,16 @@ private struct IntegrationNoopDarkMode: DarkModeControlling {
 
 @MainActor
 final class Stage2IntegrationTests: XCTestCase {
-    private var suiteName: String!
     private var isolatedDefaults: UserDefaults!
 
     override func setUp() async throws {
-        let name = "com.aethernative.aetherswitch.stage2integration.\(UUID().uuidString)"
-        suiteName = name
-        isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        isolatedDefaults = InMemoryUserDefaults()
         L10n.overrideLanguageForTesting = nil
     }
 
     override func tearDown() async throws {
         L10n.overrideLanguageForTesting = nil
-        if let suiteName {
-            isolatedDefaults?.removePersistentDomain(forName: suiteName)
-        }
         isolatedDefaults = nil
-        suiteName = nil
     }
 
     private func descendants(_ view: NSView) -> [NSView] {

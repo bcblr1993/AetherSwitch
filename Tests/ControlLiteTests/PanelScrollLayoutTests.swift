@@ -14,14 +14,12 @@ final class PanelScrollLayoutTests: XCTestCase {
     /// 右侧的数值、开关和图表被滚动条截断（磁盘页、CPU 页最明显）。
     @MainActor
     func testContentFollowsClipViewWidthWithLegacyScroller() throws {
-        let state = AppState.shared
-        let originalTab = state.selectedTab
-        defer { state.selectedTab = originalTab; state.showAbout = false }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         state.showAbout = false
         for tab in ["cpu", "disk", "ram", "network"] {
             state.selectedTab = tab
             // 压低最大高度，强制内容超出视口，才会出现滚动条。
-            let controller = NativePanelController(maximumHeight: 420)
+            let controller = NativePanelController(state: state, maximumHeight: 420)
             let root = controller.view
             let scroll = try XCTUnwrap(scrollView(in: root), tab)
             scroll.scrollerStyle = .legacy
@@ -42,12 +40,10 @@ final class PanelScrollLayoutTests: XCTestCase {
     /// 面板外层的固定行（亮度、开机自启动、底部栏）不应因滚动条而缩进，仍与标题栏等宽。
     @MainActor
     func testRootLevelRowsKeepFullWidthWithLegacyScroller() throws {
-        let state = AppState.shared
-        let originalTab = state.selectedTab
-        defer { state.selectedTab = originalTab; state.showAbout = false }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         state.showAbout = false
         state.selectedTab = "cpu"
-        let controller = NativePanelController(maximumHeight: 420)
+        let controller = NativePanelController(state: state, maximumHeight: 420)
         let root = controller.view
         let scroll = try XCTUnwrap(scrollView(in: root))
         scroll.scrollerStyle = .legacy; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = false

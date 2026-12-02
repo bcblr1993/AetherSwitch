@@ -104,35 +104,12 @@ private final class FakeClock: @unchecked Sendable {
     }
 }
 
-private final class CountingUserDefaults: UserDefaults {
-    private let lock = NSLock()
-    private var writeCounts: [String: Int] = [:]
-
-    func writeCount(forKey key: String) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return writeCounts[key, default: 0]
-    }
-
-    override func set(_ value: Any?, forKey defaultName: String) {
-        lock.lock()
-        writeCounts[defaultName, default: 0] += 1
-        lock.unlock()
-        super.set(value, forKey: defaultName)
-    }
-}
-
 // MARK: - Stage 2 Core Tests
 
 final class Stage2CoreTests: XCTestCase {
 
     private func makeDefaults() -> (UserDefaults, String) {
-        let suite = "AetherSwitch.Stage2Core.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        addTeardownBlock {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
-        return (defaults, suite)
+        (InMemoryUserDefaults(), "InMemory")
     }
 
     // MARK: 1. Timed Keep Awake & Low Battery Auto-Release
@@ -451,9 +428,7 @@ final class Stage2CoreTests: XCTestCase {
     }
 
     func testSystemMonitorSelectDiskPersistsToInjectedUserDefaults() {
-        let suite = "AetherSwitch.DiskPersist.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let standardBefore = UserDefaults.standard.string(forKey: SystemMonitor.selectedDiskPathKey)
         let monitor = SystemMonitor(defaults: defaults)
@@ -462,14 +437,12 @@ final class Stage2CoreTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: SystemMonitor.selectedDiskPathKey), "/System/Volumes/Data")
         XCTAssertEqual(UserDefaults.standard.string(forKey: SystemMonitor.selectedDiskPathKey), standardBefore)
 
-        let relaunched = SystemMonitor(defaults: UserDefaults(suiteName: suite)!)
+        let relaunched = SystemMonitor(defaults: defaults)
         XCTAssertEqual(relaunched.selectedDiskPathForTesting, "/System/Volumes/Data")
     }
 
     func testSystemMonitorSelectNetworkWritesUserDefaultsOnce() {
-        let suite = "AetherSwitch.NetworkSingleWrite.\(UUID().uuidString)"
-        let defaults = CountingUserDefaults(suiteName: suite)!
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let monitor = SystemMonitor(defaults: defaults)
         monitor.selectNetwork(interface: "en0")

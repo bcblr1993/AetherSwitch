@@ -4,9 +4,7 @@ import XCTest
 
 final class MenuBarPreferencesTests: XCTestCase {
     func testAppearanceRoundTripAndMalformedPreferenceRecovery() throws {
-        let name = "com.aethernative.aetherswitch.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = InMemoryUserDefaults()
         var preferences = MenuBarPreferences()
         preferences.spacing = 8; preferences.monospacedDigits = true
         preferences.networkIcon = .arrows; preferences.networkUnits = false; preferences.networkColor = true; preferences.networkDownloadFirst = true
@@ -84,10 +82,9 @@ final class MenuBarPreferencesTests: XCTestCase {
 
     @MainActor
     func testSettingsControlsApplyImmediatelyAndWindowFits() throws {
-        let state = AppState.shared
-        let original = state.menuBarPreferences, visible = state.menuBarMetrics
-        defer { state.menuBarPreferences = original; state.menuBarMetrics = visible }
-        let controller = MenuBarSettingsController()
+        let defaults = InMemoryUserDefaults()
+        let state = AppState(defaults: defaults, startMonitoring: false)
+        let controller = MenuBarSettingsController(state: state)
         defer { controller.close() }
         let content = try XCTUnwrap(controller.window?.contentView)
         content.layoutSubtreeIfNeeded()
@@ -109,7 +106,7 @@ final class MenuBarPreferencesTests: XCTestCase {
             network.state = shown ? .on : .off
             _ = network.target?.perform(network.action, with: network)
             XCTAssertEqual(state.menuBarMetrics.contains(.network), shown)
-            XCTAssertEqual(MenuBarMetric.decode(UserDefaults.standard.stringArray(forKey: MenuBarMetric.defaultsKey)).contains(.network), shown)
+            XCTAssertEqual(MenuBarMetric.decode(defaults.stringArray(forKey: MenuBarMetric.defaultsKey)).contains(.network), shown)
         }
         state.setMenuBarMetric(.network, visible: false)
         XCTAssertEqual(network.state, .off, "Changes from the detail page must update settings")

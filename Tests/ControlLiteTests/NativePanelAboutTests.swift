@@ -20,12 +20,10 @@ final class NativePanelAboutTests: XCTestCase {
 
     @MainActor
     func testAboutPageReplacesContentAndReturnsToSelectedTab() throws {
-        let state = AppState.shared
-        let originalTab = state.selectedTab
-        defer { state.showAbout = false; state.selectedTab = originalTab }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         state.showAbout = false
         state.selectedTab = "overview"
-        let controller = NativePanelController()
+        let controller = NativePanelController(state: state)
         let root = controller.view
         let tabs = try XCTUnwrap(segmentedControl(in: root))
         let baseHeight = controller.preferredContentSize.height
@@ -50,10 +48,9 @@ final class NativePanelAboutTests: XCTestCase {
 
     @MainActor
     func testInfoButtonTogglesAboutPage() {
-        let state = AppState.shared
-        defer { state.showAbout = false }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         state.showAbout = false
-        let controller = NativePanelController()
+        let controller = NativePanelController(state: state)
         _ = controller.view
         controller.about()
         XCTAssertTrue(state.showAbout)

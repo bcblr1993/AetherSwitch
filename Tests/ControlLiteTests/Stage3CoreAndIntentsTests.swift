@@ -182,12 +182,7 @@ private final class Stage3FakePowerSourceMonitor: PowerSourceMonitoring, @unchec
 final class Stage3CoreAndIntentsTests: XCTestCase {
 
     private func makeDefaults() -> UserDefaults {
-        let suite = "AetherSwitch.Stage3Core.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        addTeardownBlock {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
-        return defaults
+        InMemoryUserDefaults()
     }
 
     // MARK: 1. Per-Display Independent Brightness Control

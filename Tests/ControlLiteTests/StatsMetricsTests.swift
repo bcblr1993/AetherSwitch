@@ -88,7 +88,7 @@ final class StatsMetricsTests: XCTestCase {
     }
 
     func testHeavyCPUAndProcessesSleepOutsideTheirPanels() {
-        let monitor = SystemMonitor.shared
+        let monitor = SystemMonitor(defaults: InMemoryUserDefaults())
         _ = monitor.sample(fullMetrics: true, activeTab: "cpu", includeProcesses: true)
         let folded = monitor.sample(fullMetrics: false, activeTab: "cpu", includeProcesses: true)
         XCTAssertTrue(folded.cpuCoreLoads.isEmpty)

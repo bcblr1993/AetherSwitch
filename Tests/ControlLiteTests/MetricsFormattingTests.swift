@@ -52,20 +52,13 @@ final class MetricsFormattingTests: XCTestCase {
 
     @MainActor
     func testRenderProductionPanels() throws {
-        let state = AppState.shared
-        let originalMetrics = state.metrics
-        let originalSwitches = state.switches
-        let originalTab = state.selectedTab
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         let originalVersion = UpdateManager.shared.currentVersion
-        let suite = "AetherSwitch.MetricsFormatting.\(UUID().uuidString)"
-        let testDefaults = UserDefaults(suiteName: suite)!
+        let testDefaults = InMemoryUserDefaults()
         let snapshotDir = FileManager.default.temporaryDirectory.appendingPathComponent("aetherswitch-snapshots-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
         defer {
-            state.updateForSnapshot(metrics: originalMetrics, switches: originalSwitches)
-            state.selectedTab = originalTab
             UpdateManager.shared.setVersionForSnapshot(version: originalVersion)
-            testDefaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: snapshotDir)
         }
         var virtualNow = ProcessInfo.processInfo.systemUptime
@@ -82,8 +75,8 @@ final class MetricsFormattingTests: XCTestCase {
                 var sampled = monitor.sample(fullMetrics: true, activeTab: tab, includeProcesses: true)
                 sampled.network.address = "192.0.2.10"
                 if sampled.network.wifiName != nil { sampled.network.wifiName = "Wi-Fi" }
-                state.updateForSnapshot(metrics: sampled, switches: originalSwitches)
-                let controller = NativePanelController()
+                state.updateForSnapshot(metrics: sampled, switches: SwitchStates())
+                let controller = NativePanelController(state: state)
                 let hosting = controller.view
                 hosting.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 let fit = hosting.fittingSize
@@ -109,11 +102,9 @@ final class MetricsFormattingTests: XCTestCase {
 
     @MainActor
     func testNativePanelTracksExternalTabSelection() {
-        let state = AppState.shared
-        let originalTab = state.selectedTab
-        defer { state.selectedTab = originalTab }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         state.selectedTab = "overview"
-        let controller = NativePanelController()
+        let controller = NativePanelController(state: state)
         let root = controller.view
         let overviewHeight = controller.preferredContentSize.height
         state.selectedTab = "ram"
@@ -139,20 +130,17 @@ final class MetricsFormattingTests: XCTestCase {
 
     @MainActor
     func testNativePanelUpdatesSwitchesWithoutNextMetricSample() throws {
-        let state = AppState.shared
-        let originalMetrics = state.metrics
-        let originalSwitches = state.switches
-        defer { state.updateForSnapshot(metrics: originalMetrics, switches: originalSwitches) }
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         state.selectedTab = "overview"
-        let controller = NativePanelController()
+        let controller = NativePanelController(state: state)
         func controls(_ view: NSView) -> [NSSwitch] {
             (view as? NSSwitch).map { [$0] } ?? view.subviews.flatMap { controls($0) }
         }
         let switches = controls(controller.view).filter { $0.accessibilityLabel() != "开机自启动" }
         XCTAssertEqual(switches.count, 4)
-        var changed = originalSwitches
+        var changed = state.switches
         changed.isKeepAwakeActive.toggle()
-        state.updateForSnapshot(metrics: originalMetrics, switches: changed)
+        state.updateForSnapshot(metrics: state.metrics, switches: changed)
         XCTAssertEqual(try XCTUnwrap(switches.first).state, changed.isKeepAwakeActive ? .on : .off)
     }
 

@@ -17,23 +17,18 @@ private final class SwitchOperationProbe: @unchecked Sendable {
 final class AppStateSwitchTests: XCTestCase {
     @MainActor
     func testPendingFinderRequestDisablesControlAndRejectsDuplicate() async {
-        let state = AppState.shared
-        let originalMetrics = state.metrics
-        let originalSwitches = state.switches
-        let originalTab = state.selectedTab
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         let probe = SwitchOperationProbe()
         defer {
             probe.gate.signal(); probe.gate.signal()
-            state.updateForSnapshot(metrics: originalMetrics, switches: originalSwitches)
-            state.selectedTab = originalTab
         }
         state.selectedTab = "overview"
-        let controller = NativePanelController()
+        let controller = NativePanelController(state: state)
         func controls(_ view: NSView) -> [NSSwitch] {
             (view as? NSSwitch).map { [$0] } ?? view.subviews.flatMap { controls($0) }
         }
         let switches = controls(controller.view)
-        let expected = !SwitchManager.shared.getCurrentStates().isDesktopHidden
+        let expected = true
         state.toggleFinder(index: 1, keyPath: \.isDesktopHidden) { probe.perform(result: expected) }
         XCTAssertEqual(state.pendingSwitches, [1])
         XCTAssertFalse(switches.first { $0.tag == 1 }?.isEnabled ?? true)

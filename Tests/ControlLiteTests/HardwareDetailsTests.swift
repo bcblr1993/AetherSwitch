@@ -42,7 +42,7 @@ final class HardwareDetailsTests: XCTestCase {
         XCTAssertNil(DiskHealth.decode(Array(bytes.dropLast())))
     }
     func testFoldedMetricsReleaseDeepHardwareSampling() {
-        let monitor = SystemMonitor.shared
+        let monitor = SystemMonitor(defaults: InMemoryUserDefaults())
         _ = monitor.sample(fullMetrics: true, activeTab: "cpu")
         let folded = monitor.sample(fullMetrics: false, visibleMetrics: [.cpu, .gpu, .ram, .disk, .network])
         XCTAssertNil(folded.cpuTemperature)

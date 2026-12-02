@@ -55,7 +55,7 @@ private actor BrightnessProbe: BrightnessHardware {
 }
 
 private actor TransitionBrightnessProbe: BrightnessHardware {
-    private nonisolated let transition = BrightnessTransition()
+    private let cancelledGeneration = OSAllocatedUnfairLock(initialState: UInt64(0))
     private let state = OSAllocatedUnfairLock(initialState: (
         displays: [BrightnessDisplay(id: 1, name: "native", control: .native, value: 0.8),
                    BrightnessDisplay(id: 3, name: "external", control: .ddc, value: 0.8)],
@@ -63,26 +63,26 @@ private actor TransitionBrightnessProbe: BrightnessHardware {
     var resume: CheckedContinuation<Void, Never>?
     var pause = true
     var cancellations = 0
-    nonisolated func cancelPendingTransition() { transition.cancel() }
+    nonisolated func cancelPendingTransition() { cancelledGeneration.withLock { $0 &+= 1 } }
     func discover() -> [BrightnessDisplay] { state.withLock { $0.displays } }
     func readNativeBrightness(displays: [BrightnessDisplay]) -> [BrightnessDisplay] {
         discover().filter { $0.control == .native }
     }
     func setBrightness(_ value: Double, displays: [BrightnessDisplay]) async -> [BrightnessDisplay] {
-        let token = transition.token()
+        let token = cancelledGeneration.withLock { $0 }
         if pause { pause = false; await withCheckedContinuation { resume = $0 } }
-        let state = self.state
-        let steps = displays.map { display in
-            BrightnessTransition.Step(from: display.value!, to: value, apply: { level in
-                state.withLock { model in
-                    if let index = model.displays.firstIndex(where: { $0.id == display.id }) { model.displays[index].value = level }
-                    model.values.append(level)
-                }
-                return true
-            })
+        guard cancelledGeneration.withLock({ $0 == token }) else {
+            cancellations += 1
+            return discover()
         }
-        let result = await transition.run(steps, token: token, duration: .zero)
-        if result.cancelled { cancellations += 1 }
+        state.withLock { model in
+            for display in displays {
+                if let index = model.displays.firstIndex(where: { $0.id == display.id }) {
+                    model.displays[index].value = value
+                }
+                model.values.append(value)
+            }
+        }
         return discover()
     }
     func release() { resume?.resume(); resume = nil }
@@ -499,15 +499,19 @@ final class BrightnessManagerTests: XCTestCase {
 
     @MainActor
     func testPanelSliderUsesManagerAndRemainsPresentOnEveryPage() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aetherswitch-brightness-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
         let probe = BrightnessProbe()
         let manager = BrightnessManager(hardware: probe, observeScreens: false)
-        let state = AppState.shared
-        let original = state.selectedTab
+        let state = AppState(defaults: InMemoryUserDefaults(), startMonitoring: false)
         let originalVersion = UpdateManager.shared.currentVersion
-        defer { state.selectedTab = original; state.showAbout = false; UpdateManager.shared.setVersionForSnapshot(version: originalVersion) }
+        defer { UpdateManager.shared.setVersionForSnapshot(version: originalVersion) }
         UpdateManager.shared.setVersionForSnapshot(version: "1.5.0")
         state.showAbout = false; state.selectedTab = "overview"
-        let controller = NativePanelController(loginItems: LoginItemManager(service: BrightnessLoginFixture()), brightness: manager)
+        let controller = NativePanelController(state: state, loginItems: LoginItemManager(service: BrightnessLoginFixture()), brightness: manager)
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let slider = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? NSSlider }.first)
         await manager.waitUntilIdle()
@@ -538,7 +542,7 @@ final class BrightnessManagerTests: XCTestCase {
             window.layoutIfNeeded(); window.displayIfNeeded()
             if let bitmap = controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds) {
                 controller.view.cacheDisplay(in: controller.view.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/aetherswitch-brightness-\(appearance == .aqua ? "light" : "dark").png"))
+                try bitmap.representation(using: .png, properties: [:])?.write(to: tempDir.appendingPathComponent("aetherswitch-brightness-\(appearance == .aqua ? "light" : "dark").png"))
             }
             window.contentViewController = nil; window.close()
         }

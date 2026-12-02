@@ -26,7 +26,8 @@ final class SamplingPlanTests: XCTestCase {
         XCTAssertEqual(delta?.sent, expected)
     }
     func testDisabledMetricsDoNotProduceReadings() {
-        let m = SystemMonitor.shared.sample(fullMetrics: false, visibleMetrics: [])
+        let monitor = SystemMonitor(defaults: InMemoryUserDefaults())
+        let m = monitor.sample(fullMetrics: false, visibleMetrics: [])
         XCTAssertEqual(m.ramTotalGB, 0)
         XCTAssertEqual(m.diskTotalGB, 0)
         XCTAssertFalse(m.gpuAvailable)
@@ -34,8 +35,7 @@ final class SamplingPlanTests: XCTestCase {
         XCTAssertFalse(m.network.available)
     }
     func testOrderRecoveryRemovesDuplicatesAndRetainsNewMetrics() {
-        let defaults = UserDefaults(suiteName: "SamplingPlanTests.order")!
-        defer { defaults.removePersistentDomain(forName: "SamplingPlanTests.order") }
+        let defaults = InMemoryUserDefaults()
         defaults.set(["order": ["network", "network", "unknown", "ram"]], forKey: MenuBarPreferences.defaultsKey)
         let preferences = MenuBarPreferences.load(from: defaults)
         XCTAssertEqual(preferences.order, [.network, .ram, .cpu, .gpu, .disk, .temperature])
@@ -43,7 +43,7 @@ final class SamplingPlanTests: XCTestCase {
         XCTAssertEqual(MenuBarPreferences.load(from: defaults).order, preferences.order)
     }
     func testWakeRebuildsCPUAndNetworkBaselines() {
-        let monitor = SystemMonitor.shared
+        let monitor = SystemMonitor(defaults: InMemoryUserDefaults())
         _ = monitor.sample(fullMetrics: false)
         monitor.resetSamplingBaselines()
         let first = monitor.sample(fullMetrics: false)

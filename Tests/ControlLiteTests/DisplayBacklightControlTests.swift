@@ -27,10 +27,7 @@ private final class PowerFixture: Sendable {
 
 final class DisplayBacklightControlTests: XCTestCase {
     private func withDefaults(_ test: (UserDefaults) -> Void) {
-        let suite = "AetherSwitch.PowerTest.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        test(defaults)
+        test(InMemoryUserDefaults())
     }
     func testVerifiedOffAndRestoreNeverUseHardOff() {
         withDefaults { defaults in

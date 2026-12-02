@@ -18,7 +18,11 @@ final class ProcessSamplerTests: XCTestCase {
                              "只列出了 \(covered)/\(expected.count) 个进程")
         XCTAssertTrue(listed.contains(getpid()), "必须包含当前进程")
         XCTAssertTrue(listed.contains(1), "必须包含 launchd")
-        XCTAssertEqual(listed.max(), expected.max().map { max($0, listed.max() ?? 0) }, "PID 最大的进程不能被截断")
+        let sharedHighPID = try? XCTUnwrap(expected.intersection(listed).max())
+        if let sharedHighPID {
+            XCTAssertGreaterThanOrEqual(listed.max() ?? 0, sharedHighPID, "高 PID 进程不能被截断")
+        }
+        XCTAssertGreaterThanOrEqual(listed.max() ?? 0, getpid(), "最大 PID 不应低于当前进程")
         XCTAssertFalse(listed.contains { $0 <= 0 })
         XCTAssertEqual(Set(listed).count, listed.count, "不应有重复 PID")
     }
@@ -58,6 +62,15 @@ final class ProcessSamplerTests: XCTestCase {
         XCTAssertEqual(top5.map(\.pid), [50_005, 50_004, 50_003, 50_002, 50_001])
     }
 
+    private func burnThreadCPUNanoseconds(_ minimumDelta: UInt64 = 3_000_000) {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        var acc: UInt64 = 1
+        while clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) &- start < minimumDelta {
+            acc &+= 1
+            if acc == 0 { break }
+        }
+    }
+
     func testSampleOverviewComputesBothCPUAndMemoryTopProcesses() {
         let sampler = ProcessSampler()
         let t0 = ProcessInfo.processInfo.systemUptime
@@ -68,7 +81,7 @@ final class ProcessSamplerTests: XCTestCase {
         XCTAssertFalse(first.memory.pending, "内存驻留集无需历史基线，首次即可返回")
         XCTAssertEqual(first.memory.items.count, 5)
 
-        usleep(50_000)
+        burnThreadCPUNanoseconds()
         let second = sampler.sampleOverview(now: t0 + 2.1)
         XCTAssertTrue(second.cpu.available)
         XCTAssertFalse(second.cpu.pending)

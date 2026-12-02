@@ -3,20 +3,14 @@ import AppKit
 @testable import ControlLite
 
 final class MenuBarMetricsTests: XCTestCase {
-    private var suiteName: String!
     private var testDefaults: UserDefaults!
 
     override func setUpWithError() throws {
-        suiteName = "com.aethernative.aetherswitch.menubarmetrics.\(UUID().uuidString)"
-        testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        testDefaults = InMemoryUserDefaults()
     }
 
     override func tearDownWithError() throws {
-        if let suiteName {
-            testDefaults?.removePersistentDomain(forName: suiteName)
-        }
         testDefaults = nil
-        suiteName = nil
     }
 
     func testDecodeDefaultsToThreeNotchSafeMetricsAndIgnoresUnknownValues() {

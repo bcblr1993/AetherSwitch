@@ -155,13 +155,10 @@ private struct Stage3IntegrationDarkModeControl: DarkModeControlling {
 
 @MainActor
 final class Stage3IntegrationTests: XCTestCase {
-    private var suiteName: String!
     private var isolatedDefaults: UserDefaults!
 
     override func setUp() async throws {
-        let name = "com.aethernative.aetherswitch.stage3integration.\(UUID().uuidString)"
-        suiteName = name
-        isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        isolatedDefaults = InMemoryUserDefaults()
         L10n.overrideLanguageForTesting = nil
         L10n.simulateMissingBundleForTesting = false
         L10n.resetCachesForTesting()
@@ -171,11 +168,7 @@ final class Stage3IntegrationTests: XCTestCase {
         L10n.overrideLanguageForTesting = nil
         L10n.simulateMissingBundleForTesting = false
         L10n.resetCachesForTesting()
-        if let suiteName {
-            isolatedDefaults?.removePersistentDomain(forName: suiteName)
-        }
         isolatedDefaults = nil
-        suiteName = nil
     }
 
     private func descendants(_ view: NSView) -> [NSView] {
