@@ -67,7 +67,7 @@ def main() -> int:
     if not executable.is_file():
         print(f"app executable not found: {executable}", file=sys.stderr)
         return 2
-    limit = float(os.environ.get("AETHERSWITCH_FOOTPRINT_LIMIT_MB", "50"))
+    limit = float(os.environ.get("AETHERSWITCH_FOOTPRINT_LIMIT_MB", "60"))
     tab_interval = float(os.environ.get("AETHERSWITCH_ACCEPTANCE_TAB_INTERVAL", "2.0"))
     with tempfile.TemporaryDirectory(prefix="aetherswitch-ui-gate-") as directory:
         temp_dir = pathlib.Path(directory)

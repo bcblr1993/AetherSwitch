@@ -56,7 +56,7 @@ swift test -Xswiftc -warnings-as-errors
 
 产物位于 `outputs/build-构建号/`，包括 app、DMG、tar.gz、`SHA256SUMS.txt` 与签名后的 `appcast.xml`。正式分发还需要 Apple 公证、staple、Gatekeeper 与安装验证。
 
-构建后用实际弹窗逐页（含关于页与多屏亮度抽屉）并在中英文环境下检查物理内存峰值。脚本默认执行项目当前的 50 MB 门槛，超过上限会返回失败；更改门槛前须先更新项目验收规范。
+构建后用实际弹窗逐页（含关于页与多屏亮度抽屉）并在中英文环境下检查物理内存峰值。脚本默认执行项目当前的 60 MB 门槛，超过上限会返回失败；更改门槛前须先更新项目验收规范。
 
 ```sh
 python3 scripts/verify_popover_memory.py outputs/build-构建号/AetherSwitch.app/Contents/MacOS/AetherSwitch

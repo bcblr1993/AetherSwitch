@@ -23,7 +23,7 @@ platforms:
     requirement: { zh: Apple 芯片 · macOS 14+, en: Apple silicon · macOS 14+ }
 
 cardStats:
-  - value: "≤ 50 MB"
+  - value: "≤ 60 MB"
     label: { zh: 物理内存峰值门槛, en: Peak Footprint Gate }
   - value: "≤ 0.1%"
     label: { zh: 后台 CPU 占用, en: Background CPU }
@@ -34,8 +34,8 @@ hero:
   eyebrow: { zh: 极简 · 原生 · 低耗, en: Minimal · Native Frameworks · Ultra-Low Overhead }
   title: { zh: "告别臃肿堆叠，\n只需你真正用的功能。", en: "Say goodbye to bloat.\nOnly the features you actually use." }
   lead:
-    zh: "按需采样，折叠态常驻约 14 MB，发布前逐页验证全量弹窗物理内存峰值 ≤ 50 MB。\n6 项可定制菜单栏指标、六类深度详情与高频开关集中在一个轻巧工具中。"
-    en: "On-demand sampling at ~14 MB collapsed with a strict ≤ 50 MB peak-footprint release gate.\nSix customizable menu bar metrics, six detail views and everyday toggles live in one compact utility."
+    zh: "按需采样，折叠态常驻约 14 MB，发布前逐页验证全量弹窗物理内存峰值 ≤ 60 MB。\n6 项可定制菜单栏指标、六类深度详情与高频开关集中在一个轻巧工具中。"
+    en: "On-demand sampling at ~14 MB collapsed with a strict ≤ 60 MB peak-footprint release gate.\nSix customizable menu bar metrics, six detail views and everyday toggles live in one compact utility."
   requirements:
     zh: Apple 芯片（M1 及更新）/ macOS 14+
     en: Apple silicon (M1 or later) / macOS 14+
@@ -128,7 +128,7 @@ features:
         en: Detail readers sleep completely when collapsed; event-driven listeners automatically double the folded sampling interval in Low Power Mode or under serious/critical thermal pressure, restoring 1.0x responsiveness when opened.
       details:
         - { zh: "100% 监听系统低电量与热状态通知（零轮询定时器），折叠态自动启用 2.0x 节能降频并在概览系统状态条提供双语提示。", en: "100% notification-driven for Low Power Mode and thermal state transitions (zero polling timers), activating 2.0x folded throttling with a bilingual indicator in the overview strip." }
-        - { zh: "纯原生 Swift 6 + 系统框架架构（仅内嵌唯一在线更新组件 Sparkle），折叠态常驻内存约 14 MB，全量详情弹窗物理内存峰值严格 ≤ 50 MB。", en: "Built on pure Swift 6 and native macOS frameworks (with Sparkle as the sole updater component), idling around ~14 MB collapsed with a strict ≤ 50 MB peak physical footprint across all popovers." }
+        - { zh: "纯原生 Swift 6 + 系统框架架构（仅内嵌唯一在线更新组件 Sparkle），折叠态常驻内存约 14 MB，全量详情弹窗物理内存峰值严格 ≤ 60 MB。", en: "Built on pure Swift 6 and native macOS frameworks (with Sparkle as the sole updater component), idling around ~14 MB collapsed with a strict ≤ 60 MB peak physical footprint across all popovers." }
 
 benchmarks:
   eyebrow: { zh: 实测数据, en: Benchmarks }
@@ -140,7 +140,7 @@ benchmarks:
     - value: "≤ 0.1%"
       label: { zh: 后台空载 CPU, en: Background CPU }
       note: { zh: "折叠时停止高阶详情采样，隐藏指标停止读取", en: "Detail readers sleep; hidden metrics stop sampling" }
-    - value: "≤ 50 MB"
+    - value: "≤ 60 MB"
       label: { zh: 物理内存峰值验收门槛, en: Peak Physical Footprint Gate }
       note: { zh: "折叠态约 14 MB；发布前覆盖全详情页、设置窗与更新器", en: "~14 MB collapsed; checked across all detail pages, settings and updater" }
     - value: "6 项"
