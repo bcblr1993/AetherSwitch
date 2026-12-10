@@ -12,6 +12,8 @@ private struct InertBrightnessHardware: BrightnessHardware {
 /// 视图组件拆分在 `StatsPrimitives`、`OverviewCards`、`DetailVisualView`、`DetailTableViews` 与 `AboutPanelView`。
 @MainActor
 final class NativePanelController: NSViewController {
+    static let panelWidth: CGFloat = 320
+
     private static let isRunningUnitTests: Bool = {
         let env = ProcessInfo.processInfo.environment
         return env["XCTestConfigurationFilePath"] != nil
@@ -40,12 +42,15 @@ final class NativePanelController: NSViewController {
     private let tabNames = ["overview", "cpu", "gpu", "ram", "disk", "network", "battery"]
     private let tabSegmentKeys = ["tab.overview.short", "tab.cpu", "tab.gpu", "tab.ram.short", "tab.disk", "tab.network.short", "tab.battery.short"]
     private let tabTitleKeys = ["tab.overview", "tab.cpu", "tab.gpu", "tab.ram", "tab.disk", "tab.network", "tab.battery"]
-    private lazy var tabs = NSSegmentedControl(
-        labels: tabSegmentKeys.map(L10n.string),
-        trackingMode: .selectOne,
-        target: nil,
-        action: nil
-    )
+    private lazy var tabs: GlassPillSegmentedControl = {
+        let control = GlassPillSegmentedControl(
+            labels: tabSegmentKeys.map(L10n.string),
+            trackingMode: .selectOne,
+            target: nil,
+            action: nil
+        )
+        return control
+    }()
 
     private var subscription: AnyCancellable?
     private var tabSubscription: AnyCancellable?
@@ -65,7 +70,8 @@ final class NativePanelController: NSViewController {
     private var followExternalSubscription: AnyCancellable?
     private var powerSavingSubscription: AnyCancellable?
 
-    private var updateButton: NSButton!
+    private var updateButton: GlassGhostButton!
+    private var aboutButton: GlassIconButton?
     private var brightnessSection: BrightnessControlSectionView?
     private var networkSelector: NSPopUpButton?
     private var networkOptions: [String] = []
@@ -95,6 +101,8 @@ final class NativePanelController: NSViewController {
     private var switches: [NSSwitch] = []
     private var switchTiles: [DashboardSwitchView] = []
 
+    private var menuBarToggleCard: SurfaceContainerStackView?
+    private var menuBarToggleDivider: HairlineDividerView?
     private var menuBarRow: NSStackView?
     private let menuBarSwitch = NSSwitch()
     private var menuBarMetric: MenuBarMetric?
@@ -130,27 +138,39 @@ final class NativePanelController: NSViewController {
         }
         root.orientation = .vertical
         root.alignment = .leading
-        root.spacing = 8
-        root.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 10, right: 12)
+        root.spacing = 7
+        root.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         root.distribution = .fill
 
-        let brand = NSImageView(image: BrandGlyph.templateImage(size: NSSize(width: 17, height: 15)))
+        let brandBadge = SurfaceContainerStackView(
+            radius: 7,
+            insets: NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4),
+            spacing: 0
+        )
+        brandBadge.alignment = .centerX
+        let brand = NSImageView(image: BrandGlyph.templateImage(size: NSSize(width: 15, height: 13)))
         brand.contentTintColor = Palette.accent
+        brandBadge.addArrangedSubview(brand)
+        brandBadge.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        brandBadge.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        let infoButton = iconButton("info.circle", hint: L10n.string("header.about_hint"), action: #selector(about))
+        infoButton.isToggled = state.showAbout
+        aboutButton = infoButton
+
         let header = NSStackView(views: [
-            brand,
-            label("AetherSwitch", font: .systemFont(ofSize: 14, weight: .semibold)),
+            brandBadge,
+            label("AetherSwitch", font: Palette.brandTitle),
             spacer(),
             iconButton("gearshape", hint: L10n.string("header.settings_hint"), action: #selector(showMenuBarSettings)),
             iconButton("arrow.clockwise", hint: L10n.string("header.refresh_hint"), action: #selector(refresh)),
-            iconButton("info.circle", hint: L10n.string("header.about_hint"), action: #selector(about))
+            infoButton
         ])
         header.orientation = .horizontal
-        header.spacing = 6
+        header.alignment = .centerY
+        header.spacing = 5
         root.addArrangedSubview(header)
 
-        tabs.controlSize = .mini
-        tabs.font = .systemFont(ofSize: L10n.currentLanguage == "en" ? 10.0 : 10.5, weight: .medium)
-        tabs.segmentDistribution = .fillProportionally
         for (index, key) in tabTitleKeys.enumerated() {
             tabs.setToolTip(L10n.string(key), forSegment: index)
         }
@@ -164,7 +184,7 @@ final class NativePanelController: NSViewController {
         content.layerContentsRedrawPolicy = .onSetNeedsDisplay
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 8
+        content.spacing = 7
         do {
             let scroll = NSScrollView()
             scroll.hasVerticalScroller = true
@@ -181,10 +201,11 @@ final class NativePanelController: NSViewController {
         }
 
         updateButton = footerButton(L10n.string("footer.check_updates"), symbol: "arrow.triangle.2.circlepath", action: #selector(checkUpdate))
-        let version = label("v\(UpdateManager.shared.currentVersion)", font: Palette.caption)
+        let version = label("v\(UpdateManager.shared.currentVersion)", font: Palette.captionMono)
         version.textColor = .tertiaryLabelColor
         let footer = NSStackView(views: [version, spacer(), updateButton, footerButton(L10n.string("footer.quit"), symbol: "power", action: #selector(quit))])
-        footer.spacing = 12
+        footer.alignment = .centerY
+        footer.spacing = 4
 
         // 可伸缩空白吸收各页高度差，底部栏始终贴在弹窗底部，不随页面跳动。
         footerSpacer.setContentHuggingPriority(.init(1), for: .vertical)
@@ -247,16 +268,36 @@ final class NativePanelController: NSViewController {
         loginItemSwitch.action = #selector(toggleLoginItem(_:))
         loginItemSwitch.setAccessibilityIdentifier("login_item_switch")
         loginItemSwitch.setAccessibilityLabel(L10n.string("login_item.title"))
-        let loginRow = NSStackView(views: [label(L10n.string("login_item.title"), font: Palette.caption), spacer(), loginItemSwitch])
-        root.addArrangedSubview(loginRow)
-        loginRow.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
+        let loginIcon = NSImageView()
+        if let icon = Palette.symbol("power.circle", size: 11.5, weight: .medium, tint: .secondaryLabelColor) {
+            loginIcon.image = icon
+        }
+        loginIcon.setContentHuggingPriority(.required, for: .horizontal)
+        let loginRow = NSStackView(views: [loginIcon, label(L10n.string("login_item.title"), font: Palette.caption), spacer(), loginItemSwitch])
+        loginRow.orientation = .horizontal
+        loginRow.alignment = .centerY
+        loginRow.spacing = 6
+
+        let loginCard = SurfaceContainerStackView(
+            radius: Palette.Radius.sm,
+            insets: NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10),
+            spacing: 4
+        )
+        loginCard.addArrangedSubview(loginRow)
+        loginRow.widthAnchor.constraint(equalTo: loginCard.widthAnchor, constant: -20).isActive = true
+
         let loginMessage = NSTextField(wrappingLabelWithString: "")
         loginMessage.font = Palette.caption
         loginMessage.textColor = .secondaryLabelColor
-        root.addArrangedSubview(loginMessage)
-        loginMessage.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
+        loginCard.addArrangedSubview(loginMessage)
+        loginMessage.widthAnchor.constraint(equalTo: loginCard.widthAnchor, constant: -20).isActive = true
+
         let loginSettings = footerButton(L10n.string("login_item.open_settings"), symbol: "gearshape", action: #selector(openLoginItemSettings))
-        root.addArrangedSubview(loginSettings)
+        loginCard.addArrangedSubview(loginSettings)
+
+        root.addArrangedSubview(loginCard)
+        loginCard.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
+
         loginItemSubscription = loginItems.$snapshot.sink { [weak self] snapshot in
             guard let self else { return }
             // NSSwitch on macOS 14/15 maps .mixed to .on; approval is not enabled.
@@ -286,7 +327,7 @@ final class NativePanelController: NSViewController {
         view = root
         root.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: 294),
+            root.widthAnchor.constraint(equalToConstant: Self.panelWidth),
             header.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             tabs.widthAnchor.constraint(equalTo: header.widthAnchor),
             footer.widthAnchor.constraint(equalTo: header.widthAnchor)
@@ -311,6 +352,7 @@ final class NativePanelController: NSViewController {
             guard let self else { return }
             self.updateButton.title = version.map { L10n.format("footer.update_to_format", $0) } ?? L10n.string("footer.check_updates")
             self.updateButton.contentTintColor = version == nil ? .secondaryLabelColor : Palette.accent
+            self.updateButton.isProminentAccent = version != nil
         }
         tabSubscription = state.$selectedTab
             .map(AppState.normalizedTab)
@@ -326,6 +368,7 @@ final class NativePanelController: NSViewController {
             guard let self else { return }
             let currentTab = AppState.normalizedTab(self.state.selectedTab)
             self.tabs.selectedSegment = showing ? -1 : self.tabNames.firstIndex(of: currentTab) ?? 0
+            self.aboutButton?.isToggled = showing
             self.rebuild(about: showing)
         }
         menuBarSubscription = state.$menuBarMetrics.sink { [weak self] visible in
@@ -456,13 +499,18 @@ final class NativePanelController: NSViewController {
             }
             NSLayoutConstraint.deactivate(attached)
             oldViews.forEach { view in
-                (view as? DashboardCardView)?.releaseBackingImage()
+                (view as? DashboardCardView)?.releaseBackingImage(markNeedsDisplay: false)
                 content.removeArrangedSubview(view)
                 view.removeFromSuperview()
             }
-            detailVisual?.releaseBackingImage()
-            detailRows?.releaseBackingImage()
-            processRows?.releaseBackingImage()
+            for tile in metricTiles { tile.releaseBackingImage(markNeedsDisplay: false) }
+            networkTile?.releaseBackingImage(markNeedsDisplay: false)
+            systemStripTile?.releaseBackingImage(markNeedsDisplay: false)
+            processesTile?.releaseBackingImage(markNeedsDisplay: false)
+            for tile in switchTiles { tile.releaseBackingImage(markNeedsDisplay: false) }
+            detailVisual?.releaseBackingImage(markNeedsDisplay: false)
+            detailRows?.releaseBackingImage(markNeedsDisplay: false)
+            processRows?.releaseBackingImage(markNeedsDisplay: false)
             if !keepsVisual {
                 detailVisual = nil
                 detailVisualHeight = nil
@@ -474,6 +522,8 @@ final class NativePanelController: NSViewController {
             if !keepsDetailRows {
                 detailRows = nil
                 detailRowsHeight = nil
+                menuBarToggleCard = nil
+                menuBarToggleDivider = nil
                 menuBarRow = nil
                 temperatureMenuBarRow = nil
                 detailNote = nil
@@ -509,25 +559,25 @@ final class NativePanelController: NSViewController {
         switch tab {
         case "cpu":
             visual("cpu")
-            menuBarToggle(.cpu)
-            temperatureMenuBarToggle()
+            addMenuBarToggleCard(metric: .cpu, includeTemperature: true)
             processList("cpu")
             rows("cpu")
             note(L10n.string("note.cpu"))
         case "gpu":
             visual("gpu")
-            menuBarToggle(.gpu)
+            addMenuBarToggleCard(metric: .gpu, includeTemperature: false)
             rows("gpu")
             note(L10n.string("note.gpu"))
         case "ram":
             visual("ram")
-            menuBarToggle(.ram)
+            addMenuBarToggleCard(metric: .ram, includeTemperature: false)
             processList("ram")
             rows("ram")
             note(L10n.string("note.ram"))
         case "disk":
             visual("disk")
             let selector = NSPopUpButton(frame: .zero, pullsDown: false)
+            selector.controlSize = .small
             selector.target = self
             selector.action = #selector(selectDisk(_:))
             selector.setAccessibilityLabel(L10n.string("selector.disk_a11y"))
@@ -535,7 +585,7 @@ final class NativePanelController: NSViewController {
             content.addArrangedSubview(selector)
             selector.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
             updateDiskSelector(state.metrics)
-            menuBarToggle(.disk)
+            addMenuBarToggleCard(metric: .disk, includeTemperature: false)
             processList("disk")
             rows("disk")
             note(L10n.string("note.disk"))
@@ -545,6 +595,7 @@ final class NativePanelController: NSViewController {
         case "network":
             visual("network")
             let selector = NSPopUpButton(frame: .zero, pullsDown: false)
+            selector.controlSize = .small
             selector.target = self
             selector.action = #selector(selectNetwork(_:))
             selector.setAccessibilityLabel(L10n.string("selector.network_a11y"))
@@ -552,7 +603,7 @@ final class NativePanelController: NSViewController {
             content.addArrangedSubview(selector)
             selector.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
             updateNetworkSelector(state.metrics)
-            menuBarToggle(.network)
+            addMenuBarToggleCard(metric: .network, includeTemperature: false)
             rows("network")
             note(L10n.string("note.network"))
         default:
@@ -580,7 +631,7 @@ final class NativePanelController: NSViewController {
         let bottom = NSStackView(views: [metricTiles[2], metricTiles[3]])
         for pair in [top, bottom] {
             pair.orientation = .horizontal
-            pair.spacing = 8
+            pair.spacing = 7
             pair.distribution = .fillEqually
             content.addArrangedSubview(pair)
             pair.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
@@ -617,8 +668,8 @@ final class NativePanelController: NSViewController {
         processesTile = processes
         content.addArrangedSubview(processes)
         processes.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
-        processes.heightAnchor.constraint(equalToConstant: 92).isActive = true
-        content.setCustomSpacing(14, after: processes)
+        processes.heightAnchor.constraint(equalToConstant: 96).isActive = true
+        content.setCustomSpacing(10, after: processes)
 
         let current = state.switches
         let active = [current.isKeepAwakeActive, current.isDesktopHidden, current.isHiddenFilesVisible, current.isDarkModeActive]
@@ -698,7 +749,7 @@ final class NativePanelController: NSViewController {
             + CGFloat(max(0, visible.count - 1)) * root.spacing
         // A stable popover size prevents AppKit from retaining a new graphics backing store
         // for each tab transition.
-        let size = NSSize(width: 294, height: min(maximumHeight, max(min(800, maximumHeight), height)))
+        let size = NSSize(width: Self.panelWidth, height: min(maximumHeight, max(min(800, maximumHeight), height)))
         if let rootHeight {
             rootHeight.constant = size.height
         } else {
@@ -784,7 +835,9 @@ final class NativePanelController: NSViewController {
         }
         let previous = content.arrangedSubviews.last
         content.addArrangedSubview(panel)
-        content.setCustomSpacing(12, after: previous ?? panel)
+        if let previous {
+            content.setCustomSpacing(9, after: previous)
+        }
         panel.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         if let detailRowsHeight {
             detailRowsHeight.constant = panel.idealHeight
@@ -828,7 +881,9 @@ final class NativePanelController: NSViewController {
         }
         let previous = content.arrangedSubviews.last
         content.addArrangedSubview(panel)
-        content.setCustomSpacing(12, after: previous ?? panel)
+        if let previous {
+            content.setCustomSpacing(9, after: previous)
+        }
         panel.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         if let processRowsHeight {
             processRowsHeight.constant = panel.idealHeight
@@ -839,7 +894,50 @@ final class NativePanelController: NSViewController {
         }
     }
 
-    private func menuBarToggle(_ metric: MenuBarMetric) {
+    private func addMenuBarToggleCard(metric: MenuBarMetric, includeTemperature: Bool) {
+        let card: SurfaceContainerStackView
+        if let existing = menuBarToggleCard {
+            card = existing
+        } else {
+            card = SurfaceContainerStackView(
+                radius: Palette.Radius.sm,
+                insets: NSEdgeInsets(top: 7, left: 10, bottom: 7, right: 10),
+                spacing: 6
+            )
+            menuBarToggleCard = card
+        }
+        let oldAttached = card.constraints.filter { constraint in
+            card.arrangedSubviews.contains { $0 === constraint.firstItem as AnyObject? || $0 === constraint.secondItem as AnyObject? }
+        }
+        NSLayoutConstraint.deactivate(oldAttached)
+        for view in card.arrangedSubviews {
+            card.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        let primaryRow = prepareMenuBarRow(for: metric)
+        card.addArrangedSubview(primaryRow)
+        primaryRow.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -20).isActive = true
+
+        if includeTemperature {
+            let divider = menuBarToggleDivider ?? HairlineDividerView(horizontalInset: 0)
+            menuBarToggleDivider = divider
+            card.addArrangedSubview(divider)
+            divider.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -20).isActive = true
+
+            let tempRow = prepareTemperatureMenuBarRow()
+            card.addArrangedSubview(tempRow)
+            tempRow.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -20).isActive = true
+        }
+
+        content.addArrangedSubview(card)
+        if let detailVisual {
+            content.setCustomSpacing(8, after: detailVisual)
+        }
+        card.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+    }
+
+    private func prepareMenuBarRow(for metric: MenuBarMetric) -> NSStackView {
         let row: NSStackView
         if let menuBarRow {
             row = menuBarRow
@@ -851,7 +949,7 @@ final class NativePanelController: NSViewController {
             menuBarSwitch.action = #selector(toggleMenuBarMetric(_:))
             row = NSStackView(views: [title, spacer(), menuBarSwitch])
             row.orientation = .horizontal
-            row.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 0)
+            row.alignment = .centerY
             menuBarRow = row
         }
         menuBarMetric = metric
@@ -859,12 +957,10 @@ final class NativePanelController: NSViewController {
         let metricLabelKeys = ["card.cpu", "card.gpu", "card.ram", "card.disk", "chart.temperature", "tab.network"]
         let metricName = L10n.string(metricLabelKeys[MenuBarMetric.allCases.firstIndex(of: metric)!])
         menuBarSwitch.setAccessibilityLabel(L10n.format("settings.show_in_menubar_format", metricName))
-        content.addArrangedSubview(row)
-        content.setCustomSpacing(8, after: detailVisual ?? row)
-        row.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        return row
     }
 
-    private func temperatureMenuBarToggle() {
+    private func prepareTemperatureMenuBarRow() -> NSStackView {
         let row: NSStackView
         if let temperatureMenuBarRow {
             row = temperatureMenuBarRow
@@ -877,12 +973,11 @@ final class NativePanelController: NSViewController {
             temperatureMenuBarSwitch.setAccessibilityLabel(L10n.string("toggle.show_temp_in_menubar"))
             row = NSStackView(views: [title, spacer(), temperatureMenuBarSwitch])
             row.orientation = .horizontal
-            row.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 0)
+            row.alignment = .centerY
             temperatureMenuBarRow = row
         }
         temperatureMenuBarSwitch.state = state.menuBarMetrics.contains(.temperature) ? .on : .off
-        content.addArrangedSubview(row)
-        row.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        return row
     }
 
     private func note(_ text: String) {
@@ -911,24 +1006,12 @@ final class NativePanelController: NSViewController {
         return v
     }
 
-    private func footerButton(_ title: String, symbol: String, action: Selector) -> NSButton {
-        let control = NSButton(title: title, image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!, target: self, action: action)
-        control.isBordered = false
-        control.imagePosition = .imageLeading
-        control.imageHugsTitle = true
-        control.font = Palette.caption
-        control.symbolConfiguration = .init(pointSize: 10, weight: .medium)
-        control.contentTintColor = .secondaryLabelColor
-        return control
+    private func footerButton(_ title: String, symbol: String, action: Selector) -> GlassGhostButton {
+        GlassGhostButton(title: title, symbol: symbol, tint: .secondaryLabelColor, target: self, action: action)
     }
 
-    private func iconButton(_ symbol: String, hint: String, action: Selector) -> NSButton {
-        let control = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: hint)!, target: self, action: action)
-        control.isBordered = false
-        control.symbolConfiguration = .init(pointSize: 12, weight: .medium)
-        control.contentTintColor = .secondaryLabelColor
-        control.toolTip = hint
-        return control
+    private func iconButton(_ symbol: String, hint: String, action: Selector) -> GlassIconButton {
+        GlassIconButton(symbol: symbol, hint: hint, target: self, action: action)
     }
 
     @objc private func selectTab() {

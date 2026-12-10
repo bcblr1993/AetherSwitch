@@ -5,6 +5,7 @@ extension Notification.Name {
     static let showMenuBarSettings = Notification.Name("com.aethernative.aetherswitch.showMenuBarSettings")
 }
 
+@MainActor
 private final class FlippedSettingsCanvasView: NSView {
     struct StaticLabel {
         let text: String
@@ -13,16 +14,78 @@ private final class FlippedSettingsCanvasView: NSView {
         let color: NSColor
     }
 
+    struct CardSpec {
+        let rect: NSRect
+        let radius: CGFloat
+    }
+
+    struct PillSpec {
+        let rect: NSRect
+        let radius: CGFloat
+    }
+
+    struct DividerSpec {
+        let y: CGFloat
+        let startX: CGFloat
+        let endX: CGFloat
+    }
+
+    struct DotSpec {
+        let rect: NSRect
+        let color: NSColor
+    }
+
     var labels: [StaticLabel] = []
+    var cards: [CardSpec] = []
+    var pills: [PillSpec] = []
+    var dividers: [DividerSpec] = []
+    var dots: [DotSpec] = []
+    var brandBadgeRect: NSRect?
     override var isFlipped: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         autoreleasepool {
-            for item in labels where item.rect.intersects(dirtyRect) {
-                (item.text as NSString).draw(
-                    in: item.rect,
-                    withAttributes: [.font: item.font, .foregroundColor: item.color]
-                )
+            Palette.drawingAppearance(for: effectiveAppearance).performAsCurrentDrawingAppearance {
+                for card in cards where card.rect.intersects(dirtyRect) {
+                    drawGlassCardSurface(in: card.rect, radius: card.radius)
+                }
+                for pill in pills where pill.rect.intersects(dirtyRect) {
+                    let path = NSBezierPath(roundedRect: pill.rect, xRadius: pill.radius, yRadius: pill.radius)
+                    Palette.segmentTrackFill.setFill()
+                    path.fill()
+                    Palette.cardStroke.setStroke()
+                    path.lineWidth = 0.5
+                    path.stroke()
+                }
+                for divider in dividers {
+                    Palette.hairlineDivider.setStroke()
+                    let path = NSBezierPath()
+                    path.lineWidth = 0.5
+                    path.move(to: NSPoint(x: divider.startX, y: divider.y))
+                    path.line(to: NSPoint(x: divider.endX, y: divider.y))
+                    path.stroke()
+                }
+                if let badgeRect = brandBadgeRect, badgeRect.intersects(dirtyRect) {
+                    drawGlassCardSurface(in: badgeRect, radius: 7)
+                    BrandGlyph.draw(in: badgeRect.insetBy(dx: 5, dy: 5), color: Palette.accent)
+                }
+                for dot in dots where dot.rect.intersects(dirtyRect) {
+                    dot.color.withAlphaComponent(0.22).setFill()
+                    NSBezierPath(ovalIn: dot.rect.insetBy(dx: -1.5, dy: -1.5)).fill()
+                    dot.color.setFill()
+                    NSBezierPath(ovalIn: dot.rect).fill()
+                }
+                for item in labels where item.rect.intersects(dirtyRect) {
+                    (item.text as NSString).draw(
+                        in: item.rect,
+                        withAttributes: [.font: item.font, .foregroundColor: item.color]
+                    )
+                }
             }
         }
     }
@@ -50,9 +113,10 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
     private let networkColor = NSButton(checkboxWithTitle: L10n.string("settings.network_color"), target: nil, action: nil)
     private let networkOrder = NSButton(checkboxWithTitle: L10n.string("settings.network_download_first"), target: nil, action: nil)
 
-    private static let windowWidth: CGFloat = 588
+    private static let windowWidth: CGFloat = 604
     private static let contentInsetX: CGFloat = 18
-    private static let previewCanvasWidth: CGFloat = 552
+    private static let previewCanvasWidth: CGFloat = 568
+    private static let cardInnerInsetX: CGFloat = 12
 
     var selectedRefreshIntervalForTesting: TimeInterval {
         let intervals = [1.0, 2.0, 5.0, 10.0]
@@ -63,7 +127,7 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
     init(state: AppState = .shared) {
         self.state = state
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Self.windowWidth, height: 472),
+            contentRect: NSRect(x: 0, y: 0, width: Self.windowWidth, height: 488),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: true
@@ -137,8 +201,15 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         case view(NSView, width: CGFloat?)
     }
 
-    private func placeRow(_ elements: [RowElement], in canvas: FlippedSettingsCanvasView, y: CGFloat, rowHeight: CGFloat, spacing gap: CGFloat = 10) {
-        var x = Self.contentInsetX
+    private func placeRow(
+        _ elements: [RowElement],
+        in canvas: FlippedSettingsCanvasView,
+        startX: CGFloat,
+        y: CGFloat,
+        rowHeight: CGFloat,
+        spacing gap: CGFloat = 10
+    ) {
+        var x = startX
         for element in elements {
             switch element {
             case let .text(title, font, color, fixedWidth):
@@ -171,22 +242,39 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func dotColor(for metric: MenuBarMetric) -> NSColor {
+        switch metric {
+        case .cpu: return Palette.accent
+        case .gpu: return Palette.levelLow
+        case .ram: return Palette.wiredAccent
+        case .disk: return Palette.secondarySeries
+        case .temperature: return Palette.levelElevated
+        case .network: return Palette.upload
+        }
+    }
+
     private func build(_ window: NSWindow) {
-        let canvas = FlippedSettingsCanvasView(frame: NSRect(x: 0, y: 0, width: Self.windowWidth, height: 472))
-        let bodyFont = NSFont.systemFont(ofSize: 12)
+        let canvas = FlippedSettingsCanvasView(frame: NSRect(x: 0, y: 0, width: Self.windowWidth, height: 488))
+        let bodyFont = Palette.body
         let smallFont = NSFont.systemFont(ofSize: 11)
-        let titleFont = NSFont.systemFont(ofSize: 18)
+        let titleFont = NSFont.systemFont(ofSize: 17, weight: .semibold)
+        let cardWidth = Self.previewCanvasWidth
+        let rowStartX = Self.contentInsetX + Self.cardInnerInsetX
+        let dividerStartX = Self.contentInsetX + 10
+        let dividerEndX = Self.contentInsetX + cardWidth - 10
         var y: CGFloat = 16
 
+        // Header
+        canvas.brandBadgeRect = NSRect(x: Self.contentInsetX, y: y, width: 25, height: 23)
         canvas.labels.append(
             FlippedSettingsCanvasView.StaticLabel(
                 text: L10n.string("settings.title"),
-                rect: NSRect(x: Self.contentInsetX, y: y, width: Self.previewCanvasWidth, height: 22),
+                rect: NSRect(x: Self.contentInsetX + 33, y: y + 1, width: Self.previewCanvasWidth - 33, height: 22),
                 font: titleFont,
                 color: .labelColor
             )
         )
-        y += 28
+        y += 26
 
         canvas.labels.append(
             FlippedSettingsCanvasView.StaticLabel(
@@ -196,12 +284,25 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
                 color: .secondaryLabelColor
             )
         )
-        y += 23
+        y += 20
 
-        previewContainer.frame = NSRect(x: Self.contentInsetX, y: y, width: Self.previewCanvasWidth, height: 30)
+        // Live Preview Stage Card
+        let previewCardRect = NSRect(x: Self.contentInsetX, y: y, width: cardWidth, height: 42)
+        canvas.cards.append(FlippedSettingsCanvasView.CardSpec(rect: previewCardRect, radius: Palette.Radius.md))
+        canvas.pills.append(
+            FlippedSettingsCanvasView.PillSpec(
+                rect: previewCardRect.insetBy(dx: 7, dy: 6),
+                radius: Palette.Radius.xs
+            )
+        )
+        previewContainer.frame = NSRect(x: Self.contentInsetX, y: y + 6, width: Self.previewCanvasWidth, height: 30)
         previewContainer.addSubview(preview)
         canvas.addSubview(previewContainer)
-        y += 40
+        y += 52
+
+        // Card 1: General & Layout Settings
+        let generalCardTop = y
+        y += 6
 
         for value in 0...12 {
             spacing.addItem(withTitle: "\(value) pt")
@@ -217,16 +318,19 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         font.action = #selector(changeFont)
         placeRow(
             [
-                .text(L10n.string("settings.spacing"), font: bodyFont, color: .labelColor, width: nil),
+                .text(L10n.string("settings.spacing"), font: bodyFont, color: .secondaryLabelColor, width: nil),
                 .view(spacing, width: 76),
-                .text(L10n.string("settings.font"), font: bodyFont, color: .labelColor, width: nil),
+                .text(L10n.string("settings.font"), font: bodyFont, color: .secondaryLabelColor, width: nil),
                 .view(font, width: 152)
             ],
             in: canvas,
+            startX: rowStartX,
             y: y,
             rowHeight: 24
         )
-        y += 32
+        y += 27
+        canvas.dividers.append(FlippedSettingsCanvasView.DividerSpec(y: y + 1, startX: dividerStartX, endX: dividerEndX))
+        y += 5
 
         refreshInterval.controlSize = .small
         refreshInterval.addItems(withTitles: [1, 2, 5, 10].map { L10n.format("settings.seconds_format", $0) })
@@ -236,15 +340,18 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         refreshInterval.setAccessibilityLabel(L10n.string("settings.bg_refresh_a11y"))
         placeRow(
             [
-                .text(L10n.string("settings.bg_refresh"), font: bodyFont, color: .labelColor, width: nil),
+                .text(L10n.string("settings.bg_refresh"), font: bodyFont, color: .secondaryLabelColor, width: nil),
                 .view(refreshInterval, width: 76),
-                .text(L10n.string("settings.bg_refresh_hint"), font: smallFont, color: .secondaryLabelColor, width: nil)
+                .text(L10n.string("settings.bg_refresh_hint"), font: smallFont, color: .tertiaryLabelColor, width: nil)
             ],
             in: canvas,
+            startX: rowStartX,
             y: y,
             rowHeight: 24
         )
-        y += 32
+        y += 27
+        canvas.dividers.append(FlippedSettingsCanvasView.DividerSpec(y: y + 1, startX: dividerStartX, endX: dividerEndX))
+        y += 5
 
         metricOrder.controlSize = .small
         metricOrder.setAccessibilityLabel(L10n.string("settings.metric_order_a11y"))
@@ -256,26 +363,38 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         }
         placeRow(
             [
-                .text(L10n.string("settings.metric_order"), font: bodyFont, color: .labelColor, width: nil),
-                .view(metricOrder, width: 96),
+                .text(L10n.string("settings.metric_order"), font: bodyFont, color: .secondaryLabelColor, width: nil),
+                .view(metricOrder, width: 98),
                 .view(moveLeft, width: nil),
                 .view(moveRight, width: nil)
             ],
             in: canvas,
+            startX: rowStartX,
             y: y,
             rowHeight: 24
         )
-        y += 34
+        y += 30
+        canvas.cards.append(
+            FlippedSettingsCanvasView.CardSpec(
+                rect: NSRect(x: Self.contentInsetX, y: generalCardTop, width: cardWidth, height: y - generalCardTop),
+                radius: Palette.Radius.md
+            )
+        )
+        y += 12
 
+        // Section Heading + Card 2: Menu Bar Metrics
         canvas.labels.append(
             FlippedSettingsCanvasView.StaticLabel(
                 text: L10n.string("settings.metrics_heading"),
-                rect: NSRect(x: Self.contentInsetX, y: y, width: Self.previewCanvasWidth, height: 15),
-                font: smallFont,
+                rect: NSRect(x: Self.contentInsetX + 2, y: y, width: Self.previewCanvasWidth, height: 15),
+                font: Palette.captionStrong,
                 color: .secondaryLabelColor
             )
         )
-        y += 22
+        y += 18
+
+        let metricsCardTop = y
+        y += 6
 
         let widgetItems = MenuBarWidget.allCases.map { ($0.rawValue, $0.title) }
         let alignItems = MenuBarAlignment.allCases.map { ($0.rawValue, $0.title) }
@@ -290,10 +409,10 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
             visible.action = #selector(changeVisible)
             visible.setAccessibilityLabel(L10n.format("settings.show_in_menubar_format", metric.title))
 
-            let widget = popup(widgetItems, action: #selector(changeWidget), width: 102, tag: index)
+            let widget = popup(widgetItems, action: #selector(changeWidget), width: 100, tag: index)
             widget.setAccessibilityLabel(L10n.format("settings.widget_a11y_format", metric.title))
 
-            let color = popup(metric == .ram ? colorItemsAll : colorItemsNonRam, action: #selector(changeColor), width: 128, tag: index)
+            let color = popup(metric == .ram ? colorItemsAll : colorItemsNonRam, action: #selector(changeColor), width: 132, tag: index)
             color.setAccessibilityLabel(L10n.format("settings.color_a11y_format", metric.title))
 
             let titleToggle = NSButton(checkboxWithTitle: L10n.string("settings.label_checkbox"), target: self, action: #selector(changeLabel))
@@ -305,20 +424,29 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
             alignment.setAccessibilityLabel(L10n.format("settings.alignment_a11y_format", metric.title))
 
             widgetControls[metric] = [visible, widget, color, titleToggle, alignment]
+            canvas.dots.append(
+                FlippedSettingsCanvasView.DotSpec(
+                    rect: NSRect(x: rowStartX, y: y + 9, width: 6, height: 6),
+                    color: dotColor(for: metric)
+                )
+            )
             placeRow(
                 [
-                    .text(metric.title, font: bodyFont, color: .labelColor, width: 36),
+                    .text(metric.title, font: Palette.bodyStrong, color: .labelColor, width: 36),
                     .view(visible, width: nil),
-                    .view(widget, width: 102),
-                    .view(color, width: 128),
+                    .view(widget, width: 100),
+                    .view(color, width: 132),
                     .view(titleToggle, width: nil),
                     .view(alignment, width: 80)
                 ],
                 in: canvas,
+                startX: rowStartX + 13,
                 y: y,
                 rowHeight: 24
             )
-            y += 30
+            y += 27
+            canvas.dividers.append(FlippedSettingsCanvasView.DividerSpec(y: y + 1, startX: dividerStartX, endX: dividerEndX))
+            y += 4
         }
 
         networkVisible.controlSize = .small
@@ -341,9 +469,15 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
             control.target = self
             control.action = #selector(changeNetwork)
         }
+        canvas.dots.append(
+            FlippedSettingsCanvasView.DotSpec(
+                rect: NSRect(x: rowStartX, y: y + 9, width: 6, height: 6),
+                color: dotColor(for: .network)
+            )
+        )
         placeRow(
             [
-                .text(MenuBarMetric.network.title, font: bodyFont, color: .labelColor, width: 36),
+                .text(MenuBarMetric.network.title, font: Palette.bodyStrong, color: .labelColor, width: 36),
                 .view(networkVisible, width: nil),
                 .view(networkIcon, width: 76),
                 .view(networkUnits, width: nil),
@@ -351,18 +485,26 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
                 .view(networkOrder, width: nil)
             ],
             in: canvas,
+            startX: rowStartX + 13,
             y: y,
             rowHeight: 24
         )
-        y += 34
+        y += 30
+        canvas.cards.append(
+            FlippedSettingsCanvasView.CardSpec(
+                rect: NSRect(x: Self.contentInsetX, y: metricsCardTop, width: cardWidth, height: y - metricsCardTop),
+                radius: Palette.Radius.md
+            )
+        )
+        y += 12
 
         let reset = NSButton(title: L10n.string("settings.reset"), target: self, action: #selector(resetPreferences))
         reset.bezelStyle = .rounded
         reset.controlSize = .small
         reset.sizeToFit()
-        reset.frame = NSRect(x: Self.contentInsetX, y: y, width: max(110, reset.fittingSize.width), height: 22)
+        reset.frame = NSRect(x: Self.contentInsetX, y: y, width: max(112, reset.fittingSize.width + 8), height: 22)
         canvas.addSubview(reset)
-        y += 38
+        y += 34
 
         let finalSize = NSSize(width: Self.windowWidth, height: y)
         canvas.frame = NSRect(origin: .zero, size: finalSize)

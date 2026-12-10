@@ -12,6 +12,9 @@ final class DashboardMetricView: DashboardCardView {
         let language: String
     }
 
+    override var hoverable: Bool { onSelect != nil }
+    override var cardCornerRadius: CGFloat { Palette.Radius.md }
+
     let kind: Int
     private var lastRenderKey: RenderKey?
     var metrics: SystemMetrics {
@@ -121,10 +124,17 @@ final class DashboardMetricView: DashboardCardView {
             let (percent, unavailable, detail, _) = reading
             let tint = unavailable ? Palette.unavailable : Palette.tint(for: percent)
             let width = bounds.width
-            symbol(Self.symbols[kind], in: NSRect(x: 10, y: 10, width: 18, height: 18), size: 12, tint: tint)
-            text(L10n.string(Self.titleKeys[kind]), in: NSRect(x: 31, y: 12, width: width - 80, height: 16), font: Palette.captionStrong, color: .secondaryLabelColor)
-            text(unavailable ? "—" : "\(Int(percent.rounded()))%", in: NSRect(x: width - 62, y: 8, width: 50, height: 20), font: Palette.value, color: unavailable ? .secondaryLabelColor : tint, alignment: .right)
-            capsuleBar(percent: unavailable ? 0 : percent, in: NSRect(x: 12, y: 35, width: width - 24, height: 5), tint: tint)
+            let badge = NSRect(x: 10, y: 9, width: 22, height: 22)
+            tint.withAlphaComponent(0.14).setFill()
+            NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6).fill()
+            tint.withAlphaComponent(0.24).setStroke()
+            let badgeRing = NSBezierPath(roundedRect: badge.insetBy(dx: 0.25, dy: 0.25), xRadius: 6, yRadius: 6)
+            badgeRing.lineWidth = 0.5
+            badgeRing.stroke()
+            symbol(Self.symbols[kind], in: badge, size: 11, tint: tint)
+            text(L10n.string(Self.titleKeys[kind]), in: NSRect(x: 37, y: 12, width: max(20, width - 92), height: 15), font: Palette.captionStrong, color: .secondaryLabelColor)
+            text(unavailable ? "—" : "\(Int(percent.rounded()))%", in: NSRect(x: width - 64, y: 9, width: 54, height: 20), font: Palette.value, color: unavailable ? .secondaryLabelColor : tint, alignment: .right)
+            capsuleBar(percent: unavailable ? 0 : percent, in: NSRect(x: 10, y: 37, width: width - 20, height: 5), tint: tint)
             text(detail, in: NSRect(x: 10, y: 47, width: width - 20, height: 15), font: Palette.caption, color: .secondaryLabelColor, minimumFontSize: 9.0)
         }
     }
@@ -204,6 +214,8 @@ struct SystemStatusStripSummary: Equatable {
 }
 
 final class DashboardSystemStripView: DashboardCardView {
+    override var hoverable: Bool { onSelect != nil }
+    override var cardCornerRadius: CGFloat { Palette.Radius.sm }
     private static let stripFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
     private var summary: SystemStatusStripSummary
     private var heightConstraint: NSLayoutConstraint?
@@ -336,12 +348,17 @@ final class DashboardSystemStripView: DashboardCardView {
             let available = max(1, bounds.width - 30)
             let lines = Self.wrappedLines(for: summary, availableWidth: available)
             let dotColor = Palette.color(for: summary.thermalDotLevel)
-            dotColor.setFill()
+            func drawThermalDot(x: CGFloat, y: CGFloat) {
+                dotColor.withAlphaComponent(0.22).setFill()
+                NSBezierPath(ovalIn: NSRect(x: x - 2, y: y - 2, width: 10, height: 10)).fill()
+                dotColor.setFill()
+                NSBezierPath(ovalIn: NSRect(x: x, y: y, width: 6, height: 6)).fill()
+            }
             if lines.count <= 1 {
-                NSBezierPath(ovalIn: NSRect(x: 10, y: (bounds.height - 6) / 2, width: 6, height: 6)).fill()
+                drawThermalDot(x: 11, y: (bounds.height - 6) / 2)
                 text(
                     summary.displayLine,
-                    in: NSRect(x: 22, y: (bounds.height - 14) / 2, width: available, height: 14),
+                    in: NSRect(x: 23, y: (bounds.height - 14) / 2, width: available, height: 14),
                     font: Self.stripFont,
                     color: .secondaryLabelColor
                 )
@@ -349,11 +366,11 @@ final class DashboardSystemStripView: DashboardCardView {
                 let lineHeight: CGFloat = 13
                 let totalTextHeight = CGFloat(lines.count) * lineHeight
                 let topY = max(4, (bounds.height - totalTextHeight) / 2)
-                NSBezierPath(ovalIn: NSRect(x: 10, y: topY + 3.5, width: 6, height: 6)).fill()
+                drawThermalDot(x: 11, y: topY + 3.5)
                 for (index, line) in lines.enumerated() {
                     text(
                         line,
-                        in: NSRect(x: 22, y: topY + CGFloat(index) * lineHeight, width: available, height: lineHeight),
+                        in: NSRect(x: 23, y: topY + CGFloat(index) * lineHeight, width: available, height: lineHeight),
                         font: Self.stripFont,
                         color: .secondaryLabelColor,
                         minimumFontSize: 8.5
@@ -365,6 +382,9 @@ final class DashboardSystemStripView: DashboardCardView {
 }
 
 final class DashboardNetworkView: DashboardCardView {
+    override var hoverable: Bool { onSelect != nil }
+    override var cardCornerRadius: CGFloat { Palette.Radius.md }
+
     private struct RenderKey: Equatable {
         let download: String
         let upload: String
@@ -441,22 +461,30 @@ final class DashboardNetworkView: DashboardCardView {
             for (index, channel) in channels.enumerated() {
                 let x = CGFloat(index) * half
                 let badge = NSRect(x: x + 10, y: (bounds.height - 26) / 2, width: 26, height: 26)
-                channel.3.withAlphaComponent(0.16).setFill()
+                channel.3.withAlphaComponent(0.14).setFill()
                 NSBezierPath(ovalIn: badge).fill()
+                channel.3.withAlphaComponent(0.24).setStroke()
+                let badgeRing = NSBezierPath(ovalIn: badge.insetBy(dx: 0.25, dy: 0.25))
+                badgeRing.lineWidth = 0.5
+                badgeRing.stroke()
                 symbol(channel.0, in: badge, size: 11, weight: .bold, tint: channel.3)
-                text(channel.1, in: NSRect(x: x + 40, y: 9, width: half - 46, height: 15), font: Palette.caption, color: .secondaryLabelColor)
-                text(channel.2, in: NSRect(x: x + 40, y: 24, width: half - 46, height: 18), font: Palette.valueSmall)
+                text(channel.1, in: NSRect(x: x + 42, y: 9, width: max(20, half - 48), height: 14), font: Palette.caption, color: .secondaryLabelColor)
+                text(channel.2, in: NSRect(x: x + 42, y: 24, width: max(20, half - 48), height: 18), font: Palette.valueSmall)
             }
-            Palette.cardStroke.setStroke()
+            Palette.hairlineDivider.setStroke()
             let divider = NSBezierPath()
-            divider.move(to: NSPoint(x: half, y: 12))
-            divider.line(to: NSPoint(x: half, y: bounds.height - 12))
+            divider.lineWidth = 0.5
+            divider.move(to: NSPoint(x: half, y: 11))
+            divider.line(to: NSPoint(x: half, y: bounds.height - 11))
             divider.stroke()
         }
     }
 }
 
 final class DashboardProcessesView: DashboardCardView {
+    override var hoverable: Bool { onSelectTab != nil }
+    override var cardCornerRadius: CGFloat { Palette.Radius.md }
+
     private struct ItemKey: Equatable {
         let name: String
         let value: String
@@ -551,25 +579,27 @@ final class DashboardProcessesView: DashboardCardView {
                 let x = CGFloat(col) * half
                 column.tint.setFill()
                 NSBezierPath(ovalIn: NSRect(x: x + 10, y: 11, width: 6, height: 6)).fill()
-                text(column.title, in: NSRect(x: x + 20, y: 7, width: half - 28, height: 15), font: Palette.captionStrong, color: .secondaryLabelColor)
+                text(column.title, in: NSRect(x: x + 20, y: 7, width: max(20, half - 28), height: 15), font: Palette.captionStrong, color: .secondaryLabelColor)
                 if column.items.isEmpty {
                     let isPending = col == 0 ? metrics.topProcessesPending : (metrics.topProcessesPending && !metrics.topProcessesAvailable)
                     let placeholder = isPending
                         ? L10n.string("processes.sampling")
                         : (metrics.topProcessesAvailable ? L10n.string("processes.none_active") : L10n.string("card.unavailable"))
-                    text(placeholder, in: NSRect(x: x + 10, y: 28, width: half - 18, height: 16), font: Palette.caption, color: .tertiaryLabelColor)
+                    text(placeholder, in: NSRect(x: x + 10, y: 31, width: max(20, half - 18), height: 16), font: Palette.caption, color: .tertiaryLabelColor)
                 } else {
                     for (row, item) in column.items.enumerated() {
-                        let y = 26 + CGFloat(row) * 20
-                        text(item.name, in: NSRect(x: x + 10, y: y, width: half - 62, height: 16), font: Palette.caption)
-                        text(item.valueString, in: NSRect(x: x + half - 52, y: y, width: 44, height: 16), font: Palette.valueSmall, color: .secondaryLabelColor, alignment: .right)
+                        let y = 30 + CGFloat(row) * 20
+                        text(item.name, in: NSRect(x: x + 10, y: y, width: max(20, half - 62), height: 16), font: Palette.caption)
+                        text(item.valueString, in: NSRect(x: x + half - 52, y: y, width: 42, height: 16), font: Palette.valueSmall, color: .secondaryLabelColor, alignment: .right)
                     }
                 }
             }
-            Palette.cardStroke.setStroke()
+            hairlineDivider(atY: 25.5, inset: 10)
+            Palette.hairlineDivider.setStroke()
             let divider = NSBezierPath()
-            divider.move(to: NSPoint(x: half, y: 10))
-            divider.line(to: NSPoint(x: half, y: bounds.height - 10))
+            divider.lineWidth = 0.5
+            divider.move(to: NSPoint(x: half, y: 9))
+            divider.line(to: NSPoint(x: half, y: bounds.height - 9))
             divider.stroke()
         }
     }
@@ -577,6 +607,10 @@ final class DashboardProcessesView: DashboardCardView {
 
 /// 快捷开关卡：支持整卡点击、重启访达无障碍提示，以及「保持常亮」的限时/低电量自动释放菜单。
 final class DashboardSwitchView: DashboardCardView {
+    override var hoverable: Bool { true }
+    override var cardCornerRadius: CGFloat { Palette.Radius.md }
+    override var cardAccentWash: NSColor? { active ? Palette.cardActiveTint : nil }
+
     private static let titleKeys = ["switch.keep_awake", "switch.hide_desktop", "switch.hidden_files", "switch.dark_mode"]
     private static let symbols = ["cup.and.saucer.fill", "menubar.dock.rectangle", "eye.fill", "moon.fill"]
     private static let descriptionKeys: [(on: String, off: String)] = [
@@ -800,9 +834,15 @@ final class DashboardSwitchView: DashboardCardView {
     override func draw(_ dirtyRect: NSRect) {
         autoreleasepool {
             super.draw(dirtyRect)
-            let badge = NSRect(x: 8, y: (bounds.height - 26) / 2, width: 26, height: 26)
-            (active ? Palette.accent.withAlphaComponent(0.16) : Palette.track).setFill()
-            NSBezierPath(roundedRect: badge, xRadius: 7, yRadius: 7).fill()
+            let badge = NSRect(x: 9, y: (bounds.height - 26) / 2, width: 26, height: 26)
+            (active ? Palette.accent.withAlphaComponent(0.18) : Palette.track).setFill()
+            NSBezierPath(roundedRect: badge, xRadius: Palette.Radius.xs, yRadius: Palette.Radius.xs).fill()
+            if active {
+                Palette.accent.withAlphaComponent(0.32).setStroke()
+                let ring = NSBezierPath(roundedRect: badge.insetBy(dx: 0.25, dy: 0.25), xRadius: Palette.Radius.xs, yRadius: Palette.Radius.xs)
+                ring.lineWidth = 0.5
+                ring.stroke()
+            }
             symbol(Self.symbols[index], in: badge, size: 12, tint: active ? Palette.accent : .secondaryLabelColor)
             let textWidth = descriptionTextWidth
             text(L10n.string(Self.titleKeys[index]), in: NSRect(x: 42, y: 5, width: textWidth, height: 17), font: Palette.bodyStrong, minimumFontSize: 10.5)
@@ -868,6 +908,12 @@ final class BrightnessControlSectionView: NSStackView {
     ) {
         self.followExternalDisplays = initialFollowExternal
         super.init(frame: .zero)
+        let sunIcon = NSImageView()
+        if let sun = Palette.symbol("sun.max.fill", size: 11, weight: .medium, tint: .secondaryLabelColor) {
+            sunIcon.image = sun
+        }
+        sunIcon.setContentHuggingPriority(.required, for: .horizontal)
+
         let titleLabel = NSTextField(labelWithString: L10n.string("brightness.title"))
         titleLabel.font = Palette.captionStrong
 
@@ -881,8 +927,8 @@ final class BrightnessControlSectionView: NSStackView {
         slider.action = sliderAction
         slider.setAccessibilityLabel(L10n.string("brightness.slider_a11y"))
 
-        let row = NSStackView(views: [titleLabel, slider, valueLabel])
-        row.spacing = 8
+        let row = NSStackView(views: [sunIcon, titleLabel, slider, valueLabel])
+        row.spacing = 6
 
         messageLabel.font = Palette.caption
         messageLabel.textColor = .secondaryLabelColor
@@ -920,17 +966,29 @@ final class BrightnessControlSectionView: NSStackView {
 
         orientation = .vertical
         alignment = .leading
-        spacing = 2
+        spacing = 3
+        edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
         addArrangedSubview(row)
         addArrangedSubview(messageLabel)
         addArrangedSubview(backlightSwitch)
         addArrangedSubview(drawerHeaderRow)
 
         NSLayoutConstraint.activate([
-            row.widthAnchor.constraint(equalTo: widthAnchor),
-            messageLabel.widthAnchor.constraint(equalTo: widthAnchor),
-            drawerHeaderRow.widthAnchor.constraint(equalTo: widthAnchor)
+            row.widthAnchor.constraint(equalTo: widthAnchor, constant: -20),
+            messageLabel.widthAnchor.constraint(equalTo: widthAnchor, constant: -20),
+            drawerHeaderRow.widthAnchor.constraint(equalTo: widthAnchor, constant: -20)
         ])
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Palette.drawingAppearance(for: effectiveAppearance).performAsCurrentDrawingAppearance {
+            drawGlassCardSurface(in: bounds, radius: Palette.Radius.md)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1172,7 +1230,11 @@ final class BrightnessControlSectionView: NSStackView {
         container.orientation = .vertical
         container.alignment = .leading
         container.spacing = 4
-        container.edgeInsets = NSEdgeInsets(top: 3, left: 4, bottom: 2, right: 0)
+        container.edgeInsets = NSEdgeInsets(top: 4, left: 2, bottom: 2, right: 0)
+
+        let divider = HairlineDividerView(horizontalInset: 0)
+        container.addArrangedSubview(divider)
+        divider.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -2).isActive = true
 
         let rowsContainer = NSStackView()
         rowsContainer.orientation = .vertical
@@ -1271,7 +1333,7 @@ final class BrightnessControlSectionView: NSStackView {
         followExternalSwitch = followSwitch
         drawerContainer = container
         addArrangedSubview(container)
-        container.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+        container.widthAnchor.constraint(equalTo: widthAnchor, constant: -20).isActive = true
     }
 
     @objc private func handleDisplaySliderChanged(_ sender: NSSlider) {

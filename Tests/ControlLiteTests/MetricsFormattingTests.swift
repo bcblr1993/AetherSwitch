@@ -81,7 +81,7 @@ final class MetricsFormattingTests: XCTestCase {
                 hosting.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 let fit = hosting.fittingSize
                 XCTAssertGreaterThan(fit.height, 100)
-                hosting.frame = CGRect(x: 0, y: 0, width: 294, height: fit.height)
+                hosting.frame = CGRect(x: 0, y: 0, width: NativePanelController.panelWidth, height: fit.height)
                 let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 defer { window.contentView = nil; window.close() }

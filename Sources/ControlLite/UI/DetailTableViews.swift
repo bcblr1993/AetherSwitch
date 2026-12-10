@@ -25,7 +25,9 @@ public extension AccessoryBatteryCategory {
 
 /// 详情页键值表，内置展示快照差分防重绘（例如 30 秒才更新的电池页不会每秒重建位图）。
 final class DetailRowsView: DashboardCardView {
-    override var drawsCard: Bool { false }
+    override var cardCornerRadius: CGFloat { Palette.Radius.md }
+    private static let padX: CGFloat = 11
+    private static let rowPitch: CGFloat = 22
     private var cachedEntries: [(String, String)] = []
     private var cachedAccessories: [AccessoryBattery] = []
     private var cachedLanguage: String = L10n.currentLanguage
@@ -48,10 +50,10 @@ final class DetailRowsView: DashboardCardView {
 
     var rowCount: Int { cachedEntries.count }
     var idealHeight: CGFloat {
-        let base = 24 + CGFloat(rowCount) * 22
+        let base = 34 + CGFloat(rowCount) * Self.rowPitch
         let accessories = activeAccessories
         guard !accessories.isEmpty else { return base }
-        return base + 32 + CGFloat(accessories.count) * 22
+        return base + 30 + CGFloat(accessories.count) * Self.rowPitch
     }
 
     static func formatAccessoryBatteryValue(percent: Int, isCharging: Bool) -> String {
@@ -251,38 +253,45 @@ final class DetailRowsView: DashboardCardView {
 
     override func draw(_ dirtyRect: NSRect) {
         autoreleasepool {
-            tableHeader(L10n.string("detail.section_title"), dividerY: 19.5)
+            super.draw(dirtyRect)
+            let padX = Self.padX
+            let contentWidth = max(40, bounds.width - padX * 2)
+            tableHeader(L10n.string("detail.section_title"), dividerY: 26.5, originY: 8, inset: padX)
             for (index, entry) in cachedEntries.enumerated() {
-                let y = CGFloat(index) * 22 + 25
+                let y = 32 + CGFloat(index) * Self.rowPitch
+                if index > 0 {
+                    hairlineDivider(atY: y - 3.5, inset: padX)
+                }
                 let rawValueWidth = ceil((entry.1 as NSString).size(withAttributes: [.font: Palette.valueSmall]).width)
-                let minKeyWidth: CGFloat = min(104, bounds.width * 0.44)
-                let maxValueWidth = max(60, bounds.width - minKeyWidth - 8)
+                let minKeyWidth: CGFloat = min(110, contentWidth * 0.44)
+                let maxValueWidth = max(60, contentWidth - minKeyWidth - 8)
                 let valueWidth = min(maxValueWidth, max(72, rawValueWidth + 2))
-                let keyWidth = max(48, bounds.width - valueWidth - 8)
-                text(entry.0, in: NSRect(x: 2, y: y, width: keyWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
-                text(entry.1, in: NSRect(x: bounds.width - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, alignment: .right, minimumFontSize: 9.5)
+                let keyWidth = max(48, contentWidth - valueWidth - 8)
+                text(entry.0, in: NSRect(x: padX, y: y, width: keyWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
+                text(entry.1, in: NSRect(x: bounds.width - padX - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, alignment: .right, minimumFontSize: 9.5)
             }
             let accessories = activeAccessories
             guard !accessories.isEmpty else { return }
-            drawAccessoryBatteries(accessories, startY: 24 + CGFloat(cachedEntries.count) * 22 + 10)
+            drawAccessoryBatteries(accessories, startY: 32 + CGFloat(cachedEntries.count) * Self.rowPitch + 6)
         }
     }
 
     private func drawAccessoryBatteries(_ accessories: [AccessoryBattery], startY: CGFloat) {
+        let padX = Self.padX
+        let contentWidth = max(40, bounds.width - padX * 2)
         text(
             L10n.string("detail.accessory_batteries"),
-            in: NSRect(x: 2, y: startY, width: bounds.width - 4, height: 15),
+            in: NSRect(x: padX, y: startY, width: contentWidth, height: 15),
             font: Palette.captionStrong,
             color: .secondaryLabelColor
         )
-        Palette.cardStroke.setStroke()
-        let divider = NSBezierPath()
-        divider.move(to: NSPoint(x: 0, y: startY + 19.5))
-        divider.line(to: NSPoint(x: bounds.width, y: startY + 19.5))
-        divider.stroke()
+        hairlineDivider(atY: startY + 19.5, inset: padX)
 
         for (index, item) in accessories.enumerated() {
-            let y = startY + 25 + CGFloat(index) * 22
+            let y = startY + 25 + CGFloat(index) * Self.rowPitch
+            if index > 0 {
+                hairlineDivider(atY: y - 3.5, inset: padX)
+            }
             let iconTint: NSColor = item.isCharging
                 ? Palette.levelLow
                 : item.percent <= 20
@@ -290,24 +299,28 @@ final class DetailRowsView: DashboardCardView {
                     : item.percent <= 40
                         ? Palette.levelModerate
                         : .secondaryLabelColor
-            symbol(item.category.symbolName, in: NSRect(x: 2, y: y + 1, width: 14, height: 14), size: 10.5, weight: .medium, tint: iconTint)
+            symbol(item.category.symbolName, in: NSRect(x: padX, y: y + 1, width: 14, height: 14), size: 10.5, weight: .medium, tint: iconTint)
             let displayName = item.name.isEmpty ? item.category.localizedLabel : item.name
             let valueText = Self.formatAccessoryBatteryValue(percent: item.percent, isCharging: item.isCharging)
-            let valueWidth = min(max(44, ceil((valueText as NSString).size(withAttributes: [.font: Palette.valueSmall]).width) + 2), bounds.width * 0.52)
-            let nameWidth = max(48, bounds.width - 22 - valueWidth - 6)
-            text(displayName, in: NSRect(x: 20, y: y, width: nameWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
+            let valueWidth = min(max(44, ceil((valueText as NSString).size(withAttributes: [.font: Palette.valueSmall]).width) + 2), contentWidth * 0.52)
+            let nameWidth = max(48, contentWidth - 20 - valueWidth - 6)
+            text(displayName, in: NSRect(x: padX + 18, y: y, width: nameWidth, height: 17), font: Palette.body, color: .secondaryLabelColor, minimumFontSize: 9.5)
             let valueColor: NSColor = item.isCharging
                 ? Palette.levelLow
                 : item.percent <= 20
                     ? Palette.levelCritical
                     : .labelColor
-            text(valueText, in: NSRect(x: bounds.width - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, color: valueColor, alignment: .right, minimumFontSize: 9.5)
+            text(valueText, in: NSRect(x: bounds.width - padX - valueWidth, y: y, width: valueWidth, height: 17), font: Palette.valueSmall, color: valueColor, alignment: .right, minimumFontSize: 9.5)
         }
     }
 }
 
 /// 详情页主要进程列表，带展示快照差分防重绘。
 final class ProcessRowsView: DashboardCardView {
+    override var cardCornerRadius: CGFloat { Palette.Radius.md }
+    private static let padX: CGFloat = 11
+    private static let rowPitch: CGFloat = 20
+
     private struct RowKey: Equatable {
         let name: String
         let primary: String
@@ -322,11 +335,10 @@ final class ProcessRowsView: DashboardCardView {
         let available: Bool
     }
 
-    override var drawsCard: Bool { false }
     private var lastRenderKey: RenderKey?
     var kind: String { didSet { refresh() } }
     var metrics: SystemMetrics { didSet { refresh() } }
-    var idealHeight: CGFloat { kind == "disk" ? 142 : 124 }
+    var idealHeight: CGFloat { kind == "disk" ? 154 : 136 }
 
     private var items: [ProcessUsageItem] {
         kind == "cpu" ? metrics.cpuTopProcesses : kind == "ram" ? metrics.ramTopProcesses : metrics.diskTopProcesses
@@ -362,30 +374,42 @@ final class ProcessRowsView: DashboardCardView {
 
     override func draw(_ dirtyRect: NSRect) {
         autoreleasepool {
+            super.draw(dirtyRect)
+            let padX = Self.padX
             let columnTitle = kind == "ram"
                 ? L10n.string("processes.col_ram")
                 : kind == "cpu" ? L10n.string("processes.col_cpu") : L10n.string("processes.col_disk")
-            tableHeader(L10n.string("processes.section_title"), trailing: columnTitle, dividerY: 19)
-            let start: CGFloat = kind == "disk" ? 44 : 25
+            tableHeader(L10n.string("processes.section_title"), trailing: columnTitle, dividerY: 26.5, originY: 8, inset: padX)
+            let start: CGFloat = kind == "disk" ? 50 : 32
+            let rightColW: CGFloat = 68
+            let midColW: CGFloat = 64
+            let writeX = bounds.width - padX - rightColW
+            let readX = writeX - midColW - 6
             if kind == "disk" {
-                text(L10n.string("processes.col_read_s"), in: NSRect(x: 128, y: 25, width: 65, height: 15), font: Palette.caption, color: Palette.accent, alignment: .right)
-                text(L10n.string("processes.col_write_s"), in: NSRect(x: 196, y: 25, width: bounds.width - 198, height: 15), font: Palette.caption, color: Palette.secondarySeries, alignment: .right)
+                text(L10n.string("processes.col_read_s"), in: NSRect(x: readX, y: 31, width: midColW, height: 15), font: Palette.caption, color: Palette.accent, alignment: .right)
+                text(L10n.string("processes.col_write_s"), in: NSRect(x: writeX, y: 31, width: rightColW, height: 15), font: Palette.caption, color: Palette.secondarySeries, alignment: .right)
             }
             if items.isEmpty {
                 let message = metrics.topProcessesPending
                     ? L10n.string("processes.sampling")
                     : metrics.topProcessesAvailable ? L10n.string("processes.none_active") : L10n.string("processes.unavailable")
-                text(message, in: NSRect(x: 2, y: start, width: bounds.width - 4, height: 17), font: Palette.caption, color: .tertiaryLabelColor)
+                text(message, in: NSRect(x: padX, y: start, width: max(40, bounds.width - padX * 2), height: 17), font: Palette.caption, color: .tertiaryLabelColor)
             }
             for (index, item) in items.prefix(5).enumerated() {
-                let y = start + CGFloat(index) * 20
-                text("\(index + 1).", in: NSRect(x: 2, y: y + 1, width: 14, height: 16), font: Palette.caption, color: .secondaryLabelColor)
-                text(item.name, in: NSRect(x: 17, y: y, width: kind == "disk" ? 107 : 161, height: 17), font: Palette.body)
+                let y = start + CGFloat(index) * Self.rowPitch
+                if index > 0 {
+                    hairlineDivider(atY: y - 2.5, inset: padX)
+                }
+                text("\(index + 1).", in: NSRect(x: padX, y: y + 1, width: 15, height: 16), font: Palette.caption, color: .secondaryLabelColor)
+                let nameW = kind == "disk"
+                    ? max(40, readX - (padX + 16) - 6)
+                    : max(40, bounds.width - padX * 2 - 16 - 78)
+                text(item.name, in: NSRect(x: padX + 16, y: y, width: nameW, height: 17), font: Palette.body)
                 if kind == "disk" {
-                    text(item.valueString, in: NSRect(x: 128, y: y, width: 65, height: 17), font: Palette.valueSmall, color: Palette.accent, alignment: .right)
-                    text(item.secondaryValueString ?? "—", in: NSRect(x: 196, y: y, width: bounds.width - 198, height: 17), font: Palette.valueSmall, color: Palette.secondarySeries, alignment: .right)
+                    text(item.valueString, in: NSRect(x: readX, y: y, width: midColW, height: 17), font: Palette.valueSmall, color: Palette.accent, alignment: .right)
+                    text(item.secondaryValueString ?? "—", in: NSRect(x: writeX, y: y, width: rightColW, height: 17), font: Palette.valueSmall, color: Palette.secondarySeries, alignment: .right)
                 } else {
-                    text(item.valueString, in: NSRect(x: 182, y: y, width: bounds.width - 184, height: 17), font: Palette.valueSmall, alignment: .right)
+                    text(item.valueString, in: NSRect(x: bounds.width - padX - 76, y: y, width: 76, height: 17), font: Palette.valueSmall, alignment: .right)
                 }
             }
         }

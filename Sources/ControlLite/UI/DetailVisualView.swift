@@ -1,7 +1,8 @@
 import AppKit
 
-/// 跨详情页复用的 `220pt` 同步绘图视图表面，避免每次切页分配新的 Retina 位图。
+/// 跨详情页复用的 `226pt` 同步绘图视图表面，避免每次切页分配新的 Retina 位图。
 final class DetailVisualView: DashboardCardView {
+    override var cardCornerRadius: CGFloat { Palette.Radius.lg }
     private var suppressHistoryAppend = false
 
     var kind: String {
@@ -194,33 +195,43 @@ final class DetailVisualView: DashboardCardView {
         for (index, value) in values.enumerated() {
             let x = 12 + CGFloat(index) * column
             value.2.setFill()
-            NSBezierPath(ovalIn: NSRect(x: x, y: 16, width: 7, height: 7)).fill()
-            text(value.0, in: NSRect(x: x + 12, y: 12, width: column - 16, height: 15), font: Palette.caption, color: .secondaryLabelColor)
-            text(value.1, in: NSRect(x: x, y: 28, width: column - 8, height: 22), font: Palette.valueLarge)
+            NSBezierPath(ovalIn: NSRect(x: x, y: 15, width: 7, height: 7)).fill()
+            text(value.0, in: NSRect(x: x + 12, y: 11, width: column - 16, height: 15), font: Palette.caption, color: .secondaryLabelColor)
+            text(value.1, in: NSRect(x: x, y: 27, width: column - 8, height: 22), font: Palette.valueLarge)
         }
+        if values.count == 2 {
+            Palette.hairlineDivider.setStroke()
+            let divider = NSBezierPath()
+            divider.lineWidth = 0.5
+            divider.move(to: NSPoint(x: bounds.width / 2, y: 12))
+            divider.line(to: NSPoint(x: bounds.width / 2, y: 48))
+            divider.stroke()
+        }
+        hairlineDivider(atY: 53.5, inset: 12)
     }
 
     private func trio(_ values: [(Double, String, NSColor)], available: [Bool] = [true, true, true], formatted: [String]? = nil) {
-        let centers: [CGFloat] = [48, bounds.width / 2, bounds.width - 48]
+        let sideInset = min(56, max(48, bounds.width * 0.185))
+        let centers: [CGFloat] = [sideInset, bounds.width / 2, bounds.width - sideInset]
         for index in 0..<3 {
             let primary = index == 1
             ring(
                 center: NSPoint(x: centers[index], y: 42),
-                radius: primary ? 29 : 23,
+                radius: primary ? 30 : 23,
                 lineWidth: primary ? 7 : 5,
                 percent: available[index] && !(primary && kind == "cpu") ? values[index].0 : 0,
                 tint: values[index].2
             )
             text(
                 formatted?[index] ?? (available[index] ? String(format: "%.0f%%", values[index].0) : "—"),
-                in: NSRect(x: centers[index] - 30, y: primary ? 33 : 35, width: 60, height: 20),
+                in: NSRect(x: centers[index] - 30, y: primary ? 32 : 34, width: 60, height: 20),
                 font: primary ? Palette.value : Palette.valueSmall,
                 color: primary ? values[index].2 : .labelColor,
                 alignment: .center
             )
             text(
                 kind == "cpu" && index == 2 ? L10n.string("chart.frequency_ghz") : values[index].1,
-                in: NSRect(x: centers[index] - 38, y: 76, width: 76, height: 15),
+                in: NSRect(x: centers[index] - 40, y: 76, width: 80, height: 15),
                 font: Palette.caption,
                 color: .secondaryLabelColor,
                 alignment: .center
@@ -239,12 +250,14 @@ final class DetailVisualView: DashboardCardView {
         for (index, load) in metrics.cpuCoreLoads.enumerated() {
             let coreKind = metrics.cpuCoreKinds.indices.contains(index) ? metrics.cpuCoreKinds[index] : .unknown
             let color: NSColor = coreKind == .efficiency ? Palette.upload : coreKind == .performance ? Palette.accent : .secondaryLabelColor
-            let rect = NSRect(x: 12 + CGFloat(index) * width, y: 196, width: max(1, width - 3), height: 13)
+            let rect = NSRect(x: 12 + CGFloat(index) * width, y: 196, width: max(1, width - 3), height: 15)
             Palette.track.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2).fill()
+            NSBezierPath(roundedRect: rect, xRadius: 2.5, yRadius: 2.5).fill()
             color.setFill()
             let height = rect.height * CGFloat(min(100, max(0, load))) / 100
-            NSBezierPath(roundedRect: NSRect(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height), xRadius: 1, yRadius: 1).fill()
+            if height > 0.5 {
+                NSBezierPath(roundedRect: NSRect(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height), xRadius: 2, yRadius: 2).fill()
+            }
         }
     }
 
@@ -257,7 +270,7 @@ final class DetailVisualView: DashboardCardView {
             lineWidth: 8,
             values: [
                 (metrics.ramAppGB / total * 100, Palette.accent),
-                (metrics.ramWiredGB / total * 100, .systemOrange),
+                (metrics.ramWiredGB / total * 100, Palette.wiredAccent),
                 (metrics.ramCompressedGB / total * 100, Palette.secondarySeries)
             ]
         )
@@ -267,13 +280,14 @@ final class DetailVisualView: DashboardCardView {
         if let context = NSGraphicsContext.current?.cgContext {
             context.saveGState()
             context.setLineWidth(7)
+            context.setLineCap(.round)
             for (index, color) in [Palette.levelLow, Palette.levelModerate, Palette.levelCritical].enumerated() {
                 context.setStrokeColor((metrics.ramPressureCode == nil ? Palette.track : color).cgColor)
                 context.addArc(
                     center: NSPoint(x: left, y: 53),
                     radius: 29,
-                    startAngle: .pi + CGFloat(index) * .pi / 3,
-                    endAngle: .pi + CGFloat(index + 1) * .pi / 3 - 0.04,
+                    startAngle: .pi + CGFloat(index) * .pi / 3 + 0.04,
+                    endAngle: .pi + CGFloat(index + 1) * .pi / 3 - 0.08,
                     clockwise: false
                 )
                 context.strokePath()
@@ -284,8 +298,10 @@ final class DetailVisualView: DashboardCardView {
                 context.setStrokeColor(NSColor.labelColor.cgColor)
                 context.setLineWidth(2)
                 context.move(to: NSPoint(x: left, y: 53))
-                context.addLine(to: NSPoint(x: left + cos(angle) * 22, y: 53 + sin(angle) * 22))
+                context.addLine(to: NSPoint(x: left + cos(angle) * 21, y: 53 + sin(angle) * 21))
                 context.strokePath()
+                context.setFillColor(NSColor.labelColor.cgColor)
+                context.fillEllipse(in: NSRect(x: left - 2.5, y: 53 - 2.5, width: 5, height: 5))
             }
             context.restoreGState()
         }
@@ -293,7 +309,7 @@ final class DetailVisualView: DashboardCardView {
         text(L10n.string("chart.ram_pressure"), in: NSRect(x: left - 42, y: 80, width: 84, height: 15), font: Palette.caption, color: .secondaryLabelColor, alignment: .center)
         let legends: [(String, NSColor)] = [
             (L10n.string("chart.ram_app"), Palette.accent),
-            (L10n.string("chart.ram_wired"), .systemOrange),
+            (L10n.string("chart.ram_wired"), Palette.wiredAccent),
             (L10n.string("chart.ram_compressed"), Palette.secondarySeries)
         ]
         let column = (bounds.width - 24) / 3
