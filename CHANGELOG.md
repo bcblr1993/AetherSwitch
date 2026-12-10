@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-10 (Build 2026121001)
+
+### Changed
+- **全量原生 UI 视觉与排版重构**：面板宽度扩展至 `320pt` 缓解 7 标签栏与英文文案拥挤；新增连续圆角令牌、收敛深浅双色语义色板与无障碍（降低透明度 / 增强对比度）自适应回退；将主面板标签栏升级为自定义胶囊分段控件（`GlassPillSegmentedControl`），统一总览卡片、底部亮度区与开机自启动为单层玻璃卡片，详情页主要进程表与详细信息表升级为带 0.5pt 发丝行分隔线的单层卡片。
+- **重设计「关于」页与顶栏操作区**：移除占位图标与嵌套卡片，改为自绘矢量液态开关品牌图标、简洁 Hero 版本头、单层分组链接列表（官网 / GitHub / 问题反馈）与全宽柔和返回按钮；顶栏右侧图标按钮收紧为 `22×22pt` 圆角样式与品牌徽章对齐。
+- **重构菜单栏外观设置窗口**：升级为 `604pt` 宽三段式分组卡片布局（实时胶囊预览舞台、常规与刷新设置卡、带语义色点与发丝分隔线的指标配置卡），保持轻量显式布局与关闭即时释放机制。
+
+### Performance & Tests
+- **严守内存峰值门禁**：移除容器与按钮的非必要图层子树合成开销及图表渐变临时缓冲，补齐切页离屏卡片位图释放；新增 `UIStyleRefactorTests`，全量 276 项测试 Swift 6 零警告通过，中英双语弹窗物理内存峰值均满足 ≤ 50 MB 门禁。
+
 ## [2.0.0] - 2026-12-02 (Build 2026120201)
 
 ### Fixed
