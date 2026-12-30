@@ -12,11 +12,12 @@ enum BrightnessDDC {
         displays.filter { $0 == key }.count == 1 && endpoints.filter { $0 == key }.count == 1
     }
 
-    static func request(_ command: Command = .brightness) -> [UInt8] {
+    static func request(_ command: Command = .brightness, includeSourceAddress: Bool = false) -> [UInt8] {
         let bytes: [UInt8] = [0x82, 0x01, command.rawValue]
-        // IOAV Get VCP uses the destination seed alone; Set VCP additionally
-        // includes the source address. Keep this distinct from write().
-        return bytes + [bytes.reduce(0x6E, ^)]
+        // Apple Silicon IOAV Get VCP defaults to destination seed (0x6E); strict VESA DDC/CI 1.1
+        // monitors expect destination ^ source (0x6E ^ 0x51), tried automatically on retry.
+        let seed: UInt8 = includeSourceAddress ? (0x6E ^ 0x51) : 0x6E
+        return bytes + [bytes.reduce(seed, ^)]
     }
     static func write(_ value: UInt16, command: Command = .brightness) -> [UInt8] {
         let bytes: [UInt8] = [0x84, 0x03, command.rawValue, UInt8(value >> 8), UInt8(value & 255)]
@@ -45,6 +46,15 @@ enum BrightnessDDC {
         guard value.isFinite else { return 0 }
         return UInt16((min(1, max(0, value)) * Double(maximum)).rounded())
     }
+    static func displayName(fromEDID edid: [UInt8]) -> String? {
+        guard edid.count >= 128 else { return nil }
+        return stride(from: 54, through: 108, by: 18).compactMap { start -> String? in
+            guard edid[start...start + 3].elementsEqual([0, 0, 0, 0xFC]) else { return nil }
+            let raw = edid[(start + 5)..<(start + 18)].prefix { $0 != 0x0A && $0 != 0x00 }
+            let decoded = String(bytes: raw, encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return decoded?.isEmpty == false ? decoded : nil
+        }.first
+    }
 }
 
 /// Retained IOAV service is immutable. Transactions from the actor and synchronous
@@ -63,6 +73,7 @@ final class BrightnessDDCTransport: @unchecked Sendable {
     private let ioKit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY)
     private let discoveryLock = NSRecursiveLock()
     private let endpointLocks = OSAllocatedUnfairLock(initialState: [BrightnessDDC.Identity: NSRecursiveLock]())
+    private let preferredRequestSourceFlag = OSAllocatedUnfairLock(initialState: [BrightnessDDC.Identity: Bool]())
     private let customReadI2C: I2CTransferClosure?
     private let customWriteI2C: I2CTransferClosure?
     private let customDiscoverEndpoints: (@Sendable () -> [BrightnessDDCEndpoint])?
@@ -78,6 +89,12 @@ final class BrightnessDDCTransport: @unchecked Sendable {
         self.customWriteI2C = writeI2C
         self.customDiscoverEndpoints = discoverEndpoints
         self.sleepMicroseconds = sleepMicroseconds
+    }
+
+    deinit {
+        if let ioKit {
+            dlclose(ioKit)
+        }
     }
 
     private func endpointLock(for identity: BrightnessDDC.Identity) -> NSRecursiveLock {
@@ -131,10 +148,7 @@ final class BrightnessDDCTransport: @unchecked Sendable {
                 if provider == "AppleDCPMCDP29XX" { chip = 0xB7 }
                 IOObjectRelease(parent)
             }
-            let name = stride(from: 54, through: 108, by: 18).compactMap { start -> String? in
-                guard edid[start...start + 3].elementsEqual([0,0,0,0xFC]) else { return nil }
-                return String(bytes: edid[start + 5..<start + 18], encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            }.first
+            let name = BrightnessDDC.displayName(fromEDID: edid)
             endpoints.append(BrightnessDDCEndpoint(identity: key, name: name, service: service, chip: chip))
         }
         return endpoints
@@ -176,16 +190,23 @@ final class BrightnessDDCTransport: @unchecked Sendable {
     func read(_ endpoint: BrightnessDDCEndpoint, command: BrightnessDDC.Command = .brightness, attempts: Int = 5) -> BrightnessDDC.Reading? {
         let lock = endpointLock(for: endpoint.identity)
         lock.lock(); defer { lock.unlock() }
-        for _ in 0..<attempts {
-            // Get VCP read request is sent ONCE per attempt (never double-sent like unacknowledged Set VCP writes).
-            guard sendPacket(endpoint, packet: BrightnessDDC.request(command), repeats: 1, while: { true }) else {
+        let baseIncludeSource = preferredRequestSourceFlag.withLock { $0[endpoint.identity] ?? false }
+        for attempt in 0..<attempts {
+            // 首次采用已缓存/默认种子（单包）；若严格 VESA 显示器未响应，重试轮次自动切换含源地址 0x51 校验并记住成功模式。
+            let includeSource = attempt.isMultiple(of: 2) ? baseIncludeSource : !baseIncludeSource
+            guard sendPacket(endpoint, packet: BrightnessDDC.request(command, includeSourceAddress: includeSource), repeats: 1, while: { true }) else {
                 sleepMicroseconds(20_000)
                 continue
             }
             sleepMicroseconds(endpoint.chip == 0xB7 ? 100_000 : 50_000)
             var reply = [UInt8](repeating: 0, count: 11)
             if reply.withUnsafeMutableBytes({ performRead(endpoint.service, endpoint.chip, 0, $0.baseAddress!, 11) }) == 0,
-               let reading = BrightnessDDC.parse(reply, command: command) { return reading }
+               let reading = BrightnessDDC.parse(reply, command: command) {
+                if includeSource != baseIncludeSource {
+                    preferredRequestSourceFlag.withLock { $0[endpoint.identity] = includeSource }
+                }
+                return reading
+            }
             sleepMicroseconds(20_000)
         }
         return nil
@@ -240,11 +261,24 @@ final class BrightnessDDCTransport: @unchecked Sendable {
     }
 }
 
-/// Blocking I2C calls stay on this actor, off the AppKit main thread. CF services live
-/// only here and are released by ARC on rediscovery; all registry ports are balanced.
+/// Blocking I2C calls run on a dedicated non-cooperative GCD queue off both
+/// the AppKit main thread and Swift Concurrency's cooperative thread pool.
 actor SystemBrightnessHardware: BrightnessHardware {
+    private static let blockingIOQueue = DispatchQueue(
+        label: "com.aethernative.aetherswitch.brightness.io",
+        qos: .userInitiated
+    )
+
+    private nonisolated func runBlockingIO<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            Self.blockingIOQueue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
     private typealias Endpoint = BrightnessDDCEndpoint
-    private struct Target { let identity: BrightnessDDC.Identity; let endpoint: Endpoint? }
+    private struct Target: Sendable { let identity: BrightnessDDC.Identity; let endpoint: Endpoint? }
     private var targets: [UInt32: Target] = [:]
     private let blackout = DisplayGammaBlackout.shared
     private let power = DisplayBacklightControl.shared
@@ -298,62 +332,78 @@ actor SystemBrightnessHardware: BrightnessHardware {
         return Array(ids.prefix(Int(count)))
     }
 
-    func discover() -> [BrightnessDisplay] {
+    func discover() async -> [BrightnessDisplay] {
         let previousTargets = targets
         targets.removeAll()
         let online = onlineIDs()
         let recovering = previousTargets.keys.filter { power.hasRecovery($0) }
         let ids = Array(Set(online + recovering)).sorted { CGDisplayIsBuiltin($0) > CGDisplayIsBuiltin($1) }
-        blackout.reconcile(online: online, preserving: Set(recovering))
-        let endpoints = externalEndpoints()
-        let displays = ids.map { id in
-            let key = online.contains(id) ? identity(id) : previousTargets[id]!.identity
-            let isBuiltIn = CGDisplayIsBuiltin(id) != 0
-            let name = isBuiltIn
-                ? L10n.string("brightness.builtin_display")
-                : endpoints.first(where: { $0.identity == key })?.name ?? L10n.format("brightness.external_display_format", id)
-            if let value = nativeControl.read(id) {
-                targets[id] = Target(identity: key, endpoint: nil)
-                return BrightnessDisplay(id: id, name: name, control: .native, value: value, isBuiltIn: isBuiltIn)
+        let transport = self.transport
+        let power = self.power
+        let blackout = self.blackout
+        let nativeControl = self.nativeControl
+        let recoverPower = self.recoverPower
+        let previousExternal = self.lastExternal
+        let runtimes = self.runtimes
+        let discovered = await runBlockingIO { () -> (displays: [BrightnessDisplay], targets: [UInt32: Target], external: [UInt32: BrightnessDisplay]) in
+            blackout.reconcile(online: online, preserving: Set(recovering))
+            let endpoints = transport.endpoints()
+            var newTargets: [UInt32: Target] = [:]
+            var newExternal = previousExternal
+            let displays: [BrightnessDisplay] = ids.map { id in
+                let key = online.contains(id)
+                    ? BrightnessDDC.Identity(vendor: CGDisplayVendorNumber(id), product: CGDisplayModelNumber(id), serial: CGDisplaySerialNumber(id))
+                    : previousTargets[id]!.identity
+                let isBuiltIn = CGDisplayIsBuiltin(id) != 0
+                let name = isBuiltIn
+                    ? L10n.string("brightness.builtin_display")
+                    : endpoints.first(where: { $0.identity == key })?.name ?? L10n.format("brightness.external_display_format", id)
+                if let value = nativeControl.read(id) {
+                    newTargets[id] = Target(identity: key, endpoint: nil)
+                    return BrightnessDisplay(id: id, name: name, control: .native, value: value, isBuiltIn: isBuiltIn)
+                }
+                let matching = endpoints.filter { $0.identity == key }
+                let onlineIdentities = online.map {
+                    BrightnessDDC.Identity(vendor: CGDisplayVendorNumber($0), product: CGDisplayModelNumber($0), serial: CGDisplaySerialNumber($0))
+                }
+                guard (online.contains(id) ? BrightnessDDC.uniquelyMatches(key, displays: onlineIdentities, endpoints: endpoints.map(\.identity)) : matching.count == 1) else {
+                    return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: L10n.string("brightness.error.no_interface"), isBuiltIn: isBuiltIn)
+                }
+                let endpoint = matching[0]
+                newTargets[id] = Target(identity: key, endpoint: endpoint)
+                guard !recoverPower || power.recoverPreviousSession(id, link: transport.powerLink(for: endpoint)) else {
+                    return BrightnessDisplay(id: id, name: name, control: .ddc, value: 0, issue: L10n.string("brightness.error.restore_backlight"), isBuiltIn: isBuiltIn)
+                }
+                if power.hasRecovery(id), var previous = newExternal[id] {
+                    previous.isBacklightOff = power.isOff(id)
+                    previous.isBuiltIn = isBuiltIn
+                    return previous
+                }
+                guard let reading = transport.read(endpoint) else {
+                    return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: L10n.string("brightness.error.ddc_unreadable"), isBuiltIn: isBuiltIn)
+                }
+                let hardwareValue = Double(reading.current) / Double(reading.maximum)
+                let software = blackout.dimmingFactor(id)
+                let display = BrightnessDisplay(id: id, name: name, control: .ddc,
+                    value: BrightnessScale.combined(hardware: hardwareValue, software: software),
+                    isSoftwareBlackout: software == 0, hardwareValue: hardwareValue, softwareDimming: software,
+                    supportsBacklightOff: power.canTurnOff(key) && transport.read(endpoint, command: .powerMode, attempts: 1)?.current == 1,
+                    isBuiltIn: isBuiltIn)
+                newExternal[id] = display
+                let existing = runtimes.withLock { $0[id] }
+                if existing == nil || existing!.identity != key || !existing!.isRunning {
+                    existing?.stop()
+                    let runtime = ExternalBrightnessRuntime(id: id, endpoint: endpoint, reading: reading,
+                        software: software, dimmer: blackout, transport: transport)
+                    runtimes.withLock { $0[id] = runtime }
+                }
+                return display
             }
-            // EDID must uniquely match both a CG display and a DDC endpoint. Never
-            // guess by enumeration order (two identical serial-less screens are ambiguous).
-            let matching = endpoints.filter { $0.identity == key }
-            guard (online.contains(id) ? BrightnessDDC.uniquelyMatches(key, displays: online.map(identity), endpoints: endpoints.map(\.identity)) : matching.count == 1) else {
-                return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: L10n.string("brightness.error.no_interface"), isBuiltIn: isBuiltIn)
-            }
-            let endpoint = matching[0]
-            targets[id] = Target(identity: key, endpoint: endpoint)
-            guard !recoverPower || power.recoverPreviousSession(id, link: powerLink(endpoint)) else {
-                return BrightnessDisplay(id: id, name: name, control: .ddc, value: 0, issue: L10n.string("brightness.error.restore_backlight"), isBuiltIn: isBuiltIn)
-            }
-            // Some monitors stop replying to brightness reads while in DPMS Off.
-            // Keep the owned screen controllable so the slider can wake it up.
-            if power.hasRecovery(id), var previous = lastExternal[id] {
-                previous.isBacklightOff = power.isOff(id)
-                previous.isBuiltIn = isBuiltIn
-                return previous
-            }
-            guard let reading = readBrightness(endpoint) else {
-                return BrightnessDisplay(id: id, name: name, control: .unavailable, issue: L10n.string("brightness.error.ddc_unreadable"), isBuiltIn: isBuiltIn)
-            }
-            let hardwareValue = Double(reading.current) / Double(reading.maximum)
-            let software = blackout.dimmingFactor(id)
-            let display = BrightnessDisplay(id: id, name: name, control: .ddc,
-                value: BrightnessScale.combined(hardware: hardwareValue, software: software),
-                isSoftwareBlackout: software == 0, hardwareValue: hardwareValue, softwareDimming: software,
-                supportsBacklightOff: power.canTurnOff(key) && transport.read(endpoint, command: .powerMode, attempts: 1)?.current == 1,
-                isBuiltIn: isBuiltIn)
-            lastExternal[id] = display
-            let existing = runtimes.withLock { $0[id] }
-            if existing == nil || existing!.identity != key || !existing!.isRunning {
-                existing?.stop()
-                let runtime = ExternalBrightnessRuntime(id: id, endpoint: endpoint, reading: reading,
-                    software: software, dimmer: blackout, transport: transport)
-                runtimes.withLock { $0[id] = runtime }
-            }
-            return display
+            return (displays, newTargets, newExternal)
         }
+        targets = discovered.targets
+        lastExternal = discovered.external
+        let displays = discovered.displays
         nativeIdentities.withLock { state in
             state = Dictionary(uniqueKeysWithValues: displays.filter { $0.control == .native }.map { ($0.id, identity($0.id)) })
         }
@@ -408,13 +458,23 @@ actor SystemBrightnessHardware: BrightnessHardware {
                 continue
             }
             if value > 0 || !power.enabled {
-                guard power.restore(display.id) else {
+                let powerRef = self.power
+                let displayID = display.id
+                let restored = await runBlockingIO { powerRef.restore(displayID) }
+                guard restored else {
                     display.issue = L10n.string("brightness.error.restore_backlight"); result[index] = display; continue
                 }
             }
             var runtime = runtimes.withLock { $0[id] }
             if runtime == nil || runtime!.isStopped || runtime!.writer.failed || runtime!.fade.failed || runtime!.identity != target.identity || original.isBacklightOff {
-                guard let current = freshEndpoint(target.identity), let reading = readBrightness(current) else {
+                let transportRef = self.transport
+                let targetIdentity = target.identity
+                let reconnected = await runBlockingIO { () -> (Endpoint, BrightnessDDC.Reading)? in
+                    guard let current = transportRef.endpoint(targetIdentity),
+                          let reading = transportRef.read(current) else { return nil }
+                    return (current, reading)
+                }
+                guard let (current, reading) = reconnected else {
                     display.issue = L10n.string("brightness.error.reconnect_failed"); result[index] = display; continue
                 }
                 guard cancellation.withLock({ $0 == revision }) else { break }
@@ -432,7 +492,8 @@ actor SystemBrightnessHardware: BrightnessHardware {
             }
             prepared[index] = runtime
         }
-        for (index, runtime) in prepared {
+        for index in prepared.keys.sorted() {
+            guard let runtime = prepared[index] else { continue }
             await runtime.waitUntilIdle()
             guard cancellation.withLock({ $0 == revision }) else { break }
             var display = result[index]
@@ -442,33 +503,53 @@ actor SystemBrightnessHardware: BrightnessHardware {
             }
             let intended = runtime.fade.target
             let expectedRaw = BrightnessDDC.rawValue(BrightnessScale.components(intended).hardware, maximum: runtime.maximum)
-            // Gamma changes can rebuild IOAV and restore a monitor's old hardware
-            // value. Reassert the settled value on the freshly identified link,
-            // after the final software frame, never from a stale queued target.
-            if BrightnessScale.components(intended).software < 1, !runtime.isRunning,
-               let fresh = freshEndpoint(runtime.identity) {
-                let requests = self.requests, cancellation = self.cancellation
-                let success = transport.write(fresh, packet: BrightnessDDC.write(expectedRaw), while: {
-                    cancellation.withLock { $0 == revision } &&
-                    (!useLiveTarget || requests.withLock { $0[id] ?? intended } == intended)
-                })
-                if success { BrightnessTrace.shared.record("ddc-settle", display: id, value: Double(expectedRaw)) }
-            }
-            // Verify once after settling, rather than reading back every frame.
-            // Gamma can reconfigure IOAV; use a freshly identified connection.
-            if let fresh = freshEndpoint(runtime.identity), let reading = readBrightness(fresh) {
-                targets[display.id] = Target(identity: runtime.identity, endpoint: fresh)
-                display.hardwareValue = Double(reading.current) / Double(reading.maximum)
-                let raw = BrightnessDDC.rawValue(BrightnessScale.components(intended).hardware, maximum: reading.maximum)
-                display.issue = !runtime.isRunning && abs(Int(reading.current) - Int(raw)) > 1 ? L10n.string("brightness.error.ddc_rejected") : nil
-            } else { display.issue = L10n.string("brightness.error.ddc_write_failed") }
-            if runtime.fade.failed { display.issue = L10n.string("brightness.error.software_dim_failed") }
-            if runtime.writer.failed { display.issue = L10n.string("brightness.error.ddc_write_failed") }
             let latest = useLiveTarget ? requests.withLock { $0[id] ?? intended } : intended
-            if intended == 0, latest == 0, !runtime.isRunning, display.issue == nil,
-               power.enabled, power.canTurnOff(runtime.identity), let fresh = freshEndpoint(runtime.identity) {
-                _ = power.turnOff(display.id, link: powerLink(fresh))
+            let needsSoftwareReassert = BrightnessScale.components(intended).software < 1 && !runtime.isRunning
+            let transportRef = self.transport
+            let powerRef = self.power
+            let requestsRef = self.requests
+            let cancellationRef = self.cancellation
+            let runtimeIdentity = runtime.identity
+            let runtimeStillRunning = runtime.isRunning
+            let runtimeFadeFailed = runtime.fade.failed
+            let runtimeWriterFailed = runtime.writer.failed
+            let settled = await runBlockingIO { () -> (endpoint: Endpoint?, reading: BrightnessDDC.Reading?, issue: String?) in
+                // 复用单次 endpoint 查找完成稳态回写、读回校验与 DPMS 关背光，避免单次拖动扫描 3~4 次全量 EDID。
+                guard let fresh = transportRef.endpoint(runtimeIdentity) else {
+                    return (nil, nil, L10n.string("brightness.error.ddc_write_failed"))
+                }
+                if needsSoftwareReassert {
+                    let success = transportRef.write(fresh, packet: BrightnessDDC.write(expectedRaw), while: {
+                        cancellationRef.withLock { $0 == revision } &&
+                        (!useLiveTarget || requestsRef.withLock { $0[id] ?? intended } == intended)
+                    })
+                    if success { BrightnessTrace.shared.record("ddc-settle", display: id, value: Double(expectedRaw)) }
+                }
+                var issue: String?
+                let reading = transportRef.read(fresh)
+                if let reading {
+                    let raw = BrightnessDDC.rawValue(BrightnessScale.components(intended).hardware, maximum: reading.maximum)
+                    if !runtimeStillRunning && abs(Int(reading.current) - Int(raw)) > 1 {
+                        issue = L10n.string("brightness.error.ddc_rejected")
+                    }
+                } else {
+                    issue = L10n.string("brightness.error.ddc_write_failed")
+                }
+                if runtimeFadeFailed { issue = L10n.string("brightness.error.software_dim_failed") }
+                if runtimeWriterFailed { issue = L10n.string("brightness.error.ddc_write_failed") }
+                if intended == 0, latest == 0, !runtimeStillRunning, issue == nil,
+                   powerRef.enabled, powerRef.canTurnOff(runtimeIdentity) {
+                    _ = powerRef.turnOff(id, link: transportRef.powerLink(for: fresh))
+                }
+                return (fresh, reading, issue)
             }
+            if let fresh = settled.endpoint {
+                targets[display.id] = Target(identity: runtime.identity, endpoint: fresh)
+            }
+            if let reading = settled.reading {
+                display.hardwareValue = Double(reading.current) / Double(reading.maximum)
+            }
+            display.issue = settled.issue
             display.softwareDimming = blackout.dimmingFactor(display.id)
             display.isSoftwareBlackout = display.softwareDimming == 0
             display.isBacklightOff = power.isOff(display.id)

@@ -1,17 +1,38 @@
 import Foundation
 
-/// 外部自动化入口的开放范围。
+/// 外部自动化入口与验收模式的开放范围。
 ///
 /// 应用通过系统范围的分布式通知接受外部命令，而分布式通知任何本机进程都能发送，甚至包括沙盒应用。
-/// 界面类与只读命令（展开面板、切换页面、关于、检查更新、状态回执）风险很低，始终开放；
-/// 会改变系统状态的命令（保持常亮、隐藏桌面、显示隐藏文件、深色模式；其中两项会重启 Finder）
-/// 默认关闭，只有显式设置环境变量 `AETHERSWITCH_AUTOMATION=1` 启动时才响应。
+/// - 会改变系统状态或触发界面/偏好/更新动作的命令默认全部关闭，仅在显式设置 `AETHERSWITCH_AUTOMATION=1` 启动时响应；
+/// - 破坏性/写盘类验收参数（`--acceptance-*`）默认关闭，仅在显式设置 `AETHERSWITCH_ENABLE_ACCEPTANCE=1` 时启用；
+/// - 只读状态回执 `reportStatus` 配合速率限制与 `O_NOFOLLOW`/`0600` 权限供耐力监控脚本使用。
 enum AutomationPolicy {
     static let environmentKey = "AETHERSWITCH_AUTOMATION"
+    static let acceptanceEnvironmentKey = "AETHERSWITCH_ENABLE_ACCEPTANCE"
 
     static func allowsSystemChanges(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
         environment[environmentKey] == "1"
     }
+
+    static func allowsUIAutomation(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        arguments: [String] = CommandLine.arguments
+    ) -> Bool {
+        allowsSystemChanges(environment: environment)
+            || (allowsAcceptanceMode(environment: environment) && arguments.contains("--acceptance-cycle"))
+    }
+
+    static func allowsAcceptanceMode(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment[acceptanceEnvironmentKey] == "1"
+    }
+
+    static let togglePopover = "com.aethernative.aetherswitch.togglePopover"
+    static let selectTab = "com.aethernative.aetherswitch.selectTab"
+    static let showAbout = "com.aethernative.aetherswitch.showAbout"
+    static let setMenuBarStyle = "com.aethernative.aetherswitch.setMenuBarStyle"
+    static let checkForUpdates = "com.aethernative.aetherswitch.checkForUpdates"
+
+    static let uiAutomationCommands = [togglePopover, selectTab, showAbout, setMenuBarStyle, checkForUpdates]
 
     static let toggleKeepAwake = "com.aethernative.aetherswitch.toggleKeepAwake"
     static let toggleHideDesktop = "com.aethernative.aetherswitch.toggleHideDesktop"

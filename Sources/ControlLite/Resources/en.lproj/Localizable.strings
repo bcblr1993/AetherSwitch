@@ -95,6 +95,8 @@
 "settings.network_color" = "Colorize";
 "settings.network_download_first" = "Download Top";
 "settings.reset" = "Reset to Defaults";
+"settings.style_inactive_notice" = "Current style is not Stats Columns; column settings apply only in Stats Columns mode.";
+"settings.switch_to_stats_columns" = "Switch to Stats Columns";
 
 "card.cpu" = "CPU";
 "card.gpu" = "GPU";
@@ -260,7 +262,7 @@
 "detail.disk_temp" = "Disk Temperature";
 "detail.disk_life_spare" = "Life / Spare";
 "detail.disk_power_on" = "Power-On Hours";
-"detail.hours_format" = "%d h";
+"detail.hours_format" = "%llu h";
 "detail.battery_status" = "Battery Status";
 "detail.battery_temp" = "Battery Temperature";
 "detail.battery_remaining" = "Time Remaining";
@@ -291,10 +293,10 @@
 "selector.network_vpn_format" = "VPN / Tunnel (%@)";
 "toggle.show_in_menubar" = "Show in Menu Bar";
 "toggle.show_temp_in_menubar" = "Show Temperature in Menu Bar";
-"note.cpu" = "Per-process CPU% can exceed 100% across cores; system usage is normalized across all cores.";
+"note.cpu" = "Per-process CPU% can exceed 100% across cores; system usage is normalized across all cores; only current-user processes are listed.";
 "note.gpu" = "FPS aggregates actual presentations across displays; ANE power comes from system energy counters.";
 "note.ram" = "Reclaimable file cache is excluded from App Memory; pressure reflects macOS system levels.";
-"note.disk" = "Throughput reflects the physical drive; APFS capacity is shared by the container; SMART depends on hardware support.";
+"note.disk" = "Throughput reflects the physical drive; APFS capacity is shared by the container and excludes purgeable space; SMART depends on hardware support.";
 "note.battery" = "Battery metrics refresh every 30s; remaining time is estimated by macOS.";
 "note.network" = "Follows primary interface automatically; totals count the current session and reset on switch. Wi-Fi name requires Location Services; chart shows the last 60 samples.";
 
@@ -322,6 +324,7 @@
 "about.website" = "Official Website";
 "about.github" = "GitHub";
 "about.issues" = "Issues";
+"about.licenses" = "Open Source Licenses";
 "about.back" = "Back";
 
 "uptime.days_hours_format" = "%dd %dh";

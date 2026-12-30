@@ -51,9 +51,11 @@ public final class UpdateManager: NSObject, ObservableObject {
         availableVersion.map { L10n.format("footer.update_to_format", $0) } ?? L10n.string("footer.check_updates")
     }
 
+    private var skippedOrFinishedSession = false
+
     public func start() {
         guard controller == nil, isConfigured else { return }
-        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
+        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
         self.controller = controller
         controller.startUpdater()
     }
@@ -73,6 +75,45 @@ public final class UpdateManager: NSObject, ObservableObject {
         currentVersion = version
         self.availableVersion = availableVersion
     }
+
+    /// 供单测验证 Sparkle 用户选择（稍后提醒 vs 跳过 vs 无更新）对提示徽章的影响。
+    func handleUserChoiceForTesting(dismissed: Bool, skipped: Bool, version: String) {
+        if skipped {
+            skippedOrFinishedSession = true
+            availableVersion = nil
+        } else if dismissed {
+            skippedOrFinishedSession = false
+            availableVersion = version
+        }
+    }
+}
+
+extension UpdateManager: SPUUpdaterDelegate {
+    nonisolated public func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        Task { @MainActor in
+            self.skippedOrFinishedSession = true
+            self.availableVersion = nil
+        }
+    }
+
+    nonisolated public func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+        let version = updateItem.displayVersionString
+        Task { @MainActor in
+            switch choice {
+            case .skip:
+                self.skippedOrFinishedSession = true
+                self.availableVersion = nil
+            case .dismiss:
+                // 点击“稍后提醒”关闭更新框时保留菜单与面板中的新版本提示徽章，便于用户随时再次触发升级。
+                self.skippedOrFinishedSession = false
+                self.availableVersion = version
+            case .install:
+                self.skippedOrFinishedSession = false
+            @unknown default:
+                break
+            }
+        }
+    }
 }
 
 extension UpdateManager: SPUStandardUserDriverDelegate {
@@ -85,10 +126,18 @@ extension UpdateManager: SPUStandardUserDriverDelegate {
 
     nonisolated public func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
         let version = update.displayVersionString
-        Task { @MainActor in self.availableVersion = version }
+        Task { @MainActor in
+            self.skippedOrFinishedSession = false
+            self.availableVersion = version
+        }
     }
 
     nonisolated public func standardUserDriverWillFinishUpdateSession() {
-        Task { @MainActor in self.availableVersion = nil }
+        Task { @MainActor in
+            if self.skippedOrFinishedSession {
+                self.availableVersion = nil
+                self.skippedOrFinishedSession = false
+            }
+        }
     }
 }

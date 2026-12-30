@@ -97,13 +97,21 @@ NOTARY_JSON="$ACCEPTANCE_DIR/notarization.json"
 
 test -f "$DMG_PATH" || { echo "❌ 未找到 DMG 安装包: $DMG_PATH" >&2; exit 1; }
 
+DMG_STAGE=""
 cleanup_tmp() {
     rm -f -- \
         "$NOTARY_JSON.tmp" \
         "$TAR_PATH.tmp" \
+        "${DMG_PATH}.tmp" \
         "$BUILD_DIR/SHA256SUMS.txt.tmp"
+    if [ -n "${DMG_STAGE:-}" ] && [ -d "$DMG_STAGE" ]; then
+        rm -rf -- "$DMG_STAGE"
+    fi
 }
 trap cleanup_tmp EXIT
+
+source "$PROJECT_DIR/scripts/signing_identity.sh"
+CERT_NAME="$(resolve_signing_identity)" || { echo "❌ 无法解析 Developer ID Application 签名证书" >&2; exit 1; }
 
 echo "==> [0/5] 校验待公证应用签名完整性 (v${VERSION}, Build ${BUILD_NUMBER})..."
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
@@ -143,13 +151,47 @@ if status != "Accepted":
 print(f"   ✓ Apple 公证通过: status={status}, id={sub_id}")
 PY
 
-echo "==> [2/5] 装订公证票据 (Staple) 并执行 Gatekeeper 校验..."
+echo "==> [2/5] 装订应用公证票据、重建含已装订 App 的 DMG 并完成最终 DMG 公证与 Gatekeeper 校验..."
 xcrun stapler staple "$APP_BUNDLE"
 xcrun stapler validate "$APP_BUNDLE"
-xcrun stapler staple "$DMG_PATH"
-xcrun stapler validate "$DMG_PATH"
 spctl -a -t exec -vv "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+# 重建 DMG 使 DMG 内嵌的 AetherSwitch.app 自身携带公证票据，确保离线/受限网络用户拖拽安装或 Sparkle 升级均可离线过检。
+DMG_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/aetherswitch-dmg-stapled.XXXXXX")"
+ditto "$APP_BUNDLE" "$DMG_STAGE/${APP_NAME}.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+if diskutil image create from --help >/dev/null 2>&1; then
+    diskutil image create from --volumeName "$APP_NAME" --format UDZO "$DMG_STAGE" "${DMG_PATH}.tmp"
+else
+    hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -format UDZO "${DMG_PATH}.tmp"
+fi
+rm -rf -- "$DMG_STAGE"
+DMG_STAGE=""
+codesign --force --timestamp --sign "$CERT_NAME" "${DMG_PATH}.tmp"
+mv -f "${DMG_PATH}.tmp" "$DMG_PATH"
+
+echo "   -> 提交最终 DMG（内含已装订 App）至 Apple Notary Service..."
+if xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$NOTARY_JSON.tmp"; then
+    mv -f "$NOTARY_JSON.tmp" "$NOTARY_JSON"
+else
+    NOTARY_EXIT=$?
+    if [ -s "$NOTARY_JSON.tmp" ]; then
+        mv -f "$NOTARY_JSON.tmp" "$NOTARY_JSON"
+    fi
+    echo "❌ 最终 DMG 公证失败 (exit $NOTARY_EXIT)" >&2
+    exit "$NOTARY_EXIT"
+fi
+python3 - "$NOTARY_JSON" "$NOTARY_PROFILE" <<'PY'
+import json, pathlib, sys
+data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+if data.get("status") != "Accepted":
+    print(f"❌ 最终 DMG 公证未通过: {data}", file=sys.stderr)
+    raise SystemExit(1)
+print(f"   ✓ 最终 DMG 公证通过: id={data.get('id', 'unknown')}")
+PY
+xcrun stapler staple "$DMG_PATH"
+xcrun stapler validate "$DMG_PATH"
 
 echo "==> [3/5] 使用已装订公证票据的 ${APP_NAME}.app 重新打包归档..."
 (

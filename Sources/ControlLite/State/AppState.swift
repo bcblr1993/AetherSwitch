@@ -110,7 +110,16 @@ public final class AppState: ObservableObject {
             guard !isInitializing else { return }
             defaults.set(menuBarStyle.rawValue, forKey: "menuBarStyle")
             adjustTimerFrequency()
-            refreshFull()
+            if !isPopoverOpen {
+                let visible = SamplingPlan.visible(style: menuBarStyle, metrics: menuBarMetrics)
+                if visible.isEmpty {
+                    monitor.releaseExpandedResources(keepingVisible: [])
+                } else {
+                    refreshFull()
+                }
+            } else {
+                refreshFull()
+            }
         }
     }
 
@@ -127,7 +136,16 @@ public final class AppState: ObservableObject {
             guard !isInitializing, oldValue != menuBarMetrics else { return }
             defaults.set(MenuBarMetric.encode(menuBarMetrics), forKey: MenuBarMetric.defaultsKey)
             adjustTimerFrequency()
-            refreshFull()
+            if !isPopoverOpen {
+                let visible = SamplingPlan.visible(style: menuBarStyle, metrics: menuBarMetrics)
+                if visible.isEmpty {
+                    monitor.releaseExpandedResources(keepingVisible: [])
+                } else {
+                    refreshFull()
+                }
+            } else {
+                refreshFull()
+            }
         }
     }
 
@@ -161,6 +179,8 @@ public final class AppState: ObservableObject {
             refreshPowerSavingState(forceAdjustTimer: true)
             if isPopoverOpen {
                 refreshFull()
+            } else {
+                monitor.releaseExpandedResources(keepingVisible: SamplingPlan.visible(style: menuBarStyle, metrics: menuBarMetrics))
             }
         }
     }
@@ -218,6 +238,19 @@ public final class AppState: ObservableObject {
     private var wakeSubscription: AnyCancellable?
     private let monitor: SystemMonitor
     private let switchMgr: SwitchManager
+    private static let samplingUserInitiatedQueue = DispatchQueue(
+        label: "com.aethernative.aetherswitch.sampling.active",
+        qos: .userInitiated
+    )
+    private static let samplingUtilityQueue = DispatchQueue(
+        label: "com.aethernative.aetherswitch.sampling.idle",
+        qos: .utility
+    )
+    private static let switchExecutionQueue = DispatchQueue(
+        label: "com.aethernative.aetherswitch.switch.exec",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     var currentTimerIntervalForTesting: TimeInterval? { timer?.timeInterval }
     var currentTimerToleranceForTesting: TimeInterval? { timer?.tolerance }
@@ -440,11 +473,11 @@ public final class AppState: ObservableObject {
         let visible = SamplingPlan.visible(style: menuBarStyle, metrics: menuBarMetrics)
         let revision = switchRevision
         let override = sampleOverride
-        let priority = Self.samplingPriority(isPopoverOpen: isFull)
+        let queue = isFull ? Self.samplingUserInitiatedQueue : Self.samplingUtilityQueue
         let switchManager = switchMgr
         let systemMonitor = monitor
         let trackTimedKeepAwake = keepAwakeStatus.isActive && keepAwakeStatus.expiresAt != nil
-        Task.detached(priority: priority) { [weak self] in
+        queue.async { [weak self] in
             let (sampledMetrics, sampledSwitches, sampledKeepAwakeStatus): (SystemMetrics, SwitchStates?, KeepAwakeStatus?) = autoreleasepool {
                 if let override {
                     let (m, s) = override(isFull, tab, isFull, visible)
@@ -458,12 +491,16 @@ public final class AppState: ObservableObject {
             if didSwitchTab {
                 malloc_zone_pressure_relief(nil, 0)
             }
-            await MainActor.run { [weak self] in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.samplingInFlight = false
                 if let s = sampledSwitches, revision == self.switchRevision, self.pendingSwitches.isEmpty { self.switches = s }
                 if let k = sampledKeepAwakeStatus, revision == self.switchRevision, self.pendingSwitches.isEmpty { self.keepAwakeStatus = k }
                 self.metrics = sampledMetrics
+                if !self.isPopoverOpen && isFull {
+                    // 若本次重采样完成前弹窗已经折叠，立即补发一次清理避免滞留展开期句柄。
+                    self.monitor.releaseExpandedResources(keepingVisible: SamplingPlan.visible(style: self.menuBarStyle, metrics: self.menuBarMetrics))
+                }
                 if self.needsResample {
                     self.needsResample = false
                     self.tick()
@@ -482,6 +519,8 @@ public final class AppState: ObservableObject {
         switchRevision &+= 1
         switches = updatedSwitches
         keepAwakeStatus = updatedKeepAwake
+        keepAwakeDuration = KeepAwakePreset(coreDuration: updatedKeepAwake.duration)
+        keepAwakeAutoReleaseOnLowBattery = updatedKeepAwake.lowBatteryAutoRelease
     }
 
     // MARK: - 快捷开关触发
@@ -569,7 +608,11 @@ public final class AppState: ObservableObject {
         switchError = nil
         switchRevision &+= 1
         Task {
-            let value = await Task.detached(priority: .userInitiated, operation: operation).value
+            let value = await withCheckedContinuation { continuation in
+                Self.switchExecutionQueue.async {
+                    continuation.resume(returning: operation())
+                }
+            }
             self.switches[keyPath: keyPath] = value
             switchRevision &+= 1
             pendingSwitches.remove(index)
@@ -585,9 +628,11 @@ public final class AppState: ObservableObject {
         switchError = nil
         switchRevision &+= 1
         Task {
-            let isDark = await Task.detached(priority: .userInitiated) {
-                manager.toggleDarkMode()
-            }.value
+            let isDark = await withCheckedContinuation { continuation in
+                Self.switchExecutionQueue.async {
+                    continuation.resume(returning: manager.toggleDarkMode())
+                }
+            }
             self.switches.isDarkModeActive = isDark
             switchRevision &+= 1
             pendingSwitches.remove(3)

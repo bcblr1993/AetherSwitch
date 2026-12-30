@@ -355,22 +355,21 @@ struct SystemDarkModeControl: DarkModeControlling {
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
 
+        let done = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in
+            done.signal()
+        }
+
         do {
             try task.run()
-            let deadline = ProcessInfo.processInfo.systemUptime + timeout
-            while task.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
-                Thread.sleep(forTimeInterval: 0.02)
-            }
-            if task.isRunning {
+            if done.wait(timeout: .now() + timeout) == .timedOut {
                 task.terminate()
-                Thread.sleep(forTimeInterval: 0.05)
-                if task.isRunning {
+                if done.wait(timeout: .now() + 0.1) == .timedOut, task.isRunning {
                     kill(task.processIdentifier, SIGKILL)
+                    _ = done.wait(timeout: .now() + 0.5)
                 }
-                task.waitUntilExit()
                 return false
             }
-            task.waitUntilExit()
             return task.terminationStatus == 0
         } catch {
             return false
@@ -385,6 +384,7 @@ public final class SwitchManager: @unchecked Sendable {
     private var keepAwakeAssertionID: IOPMAssertionID = 0
     private var keepAwakeDuration: KeepAwakeDuration = .indefinite
     private var keepAwakeExpiresAt: Date?
+    private var keepAwakeDeadlineMonotonic: TimeInterval?
     private var lowBatteryAutoRelease: Bool = true
     private var lowBatteryThreshold: Int = 20
     private var lastKeepAwakeReleaseReason: KeepAwakeReleaseReason?
@@ -405,6 +405,7 @@ public final class SwitchManager: @unchecked Sendable {
     private let assertionControl: any KeepAwakeAssertionControlling
     private let powerSourceMonitor: any PowerSourceMonitoring
     private let nowProvider: @Sendable () -> Date
+    private let monotonicNowProvider: @Sendable () -> TimeInterval
     private let scheduleExpiryCallback: Bool
 
     init(
@@ -413,7 +414,8 @@ public final class SwitchManager: @unchecked Sendable {
         darkMode: any DarkModeControlling = SystemDarkModeControl(),
         assertionControl: any KeepAwakeAssertionControlling = SystemKeepAwakeAssertionControl(),
         powerSourceMonitor: any PowerSourceMonitoring = SystemPowerSourceMonitor(),
-        now: @escaping @Sendable () -> Date = Date.init,
+        now: (@Sendable () -> Date)? = nil,
+        monotonicNow: (@Sendable () -> TimeInterval)? = nil,
         scheduleExpiryCallback: Bool = true
     ) {
         self.defaults = defaults
@@ -421,7 +423,17 @@ public final class SwitchManager: @unchecked Sendable {
         self.darkMode = darkMode
         self.assertionControl = assertionControl
         self.powerSourceMonitor = powerSourceMonitor
-        self.nowProvider = now
+        let resolvedNow = now ?? Date.init
+        self.nowProvider = resolvedNow
+        // 生产路径使用单调 `systemUptime` 对齐内核 `IOPMAssertion` 超时，免疫 NTP/墙钟跳变；
+        // 测试若仅注入自定义 `now` 时钟，则跟随该注入时钟推进，保障离线时钟测试确定性。
+        if let monotonicNow {
+            self.monotonicNowProvider = monotonicNow
+        } else if let now {
+            self.monotonicNowProvider = { now().timeIntervalSinceReferenceDate }
+        } else {
+            self.monotonicNowProvider = { ProcessInfo.processInfo.systemUptime }
+        }
         self.scheduleExpiryCallback = scheduleExpiryCallback
         self.lowBatteryAutoRelease = (defaults.object(forKey: Self.keepAwakeAutoReleasePreferenceKey) as? Bool) ?? true
     }
@@ -552,40 +564,53 @@ public final class SwitchManager: @unchecked Sendable {
             isActiveResult = false
         } else {
             cleanupKeepAwakeResourcesLocked()
-            let timeout: TimeInterval? = timeoutOverride ?? (duration == .indefinite ? nil : TimeInterval(duration.rawValue))
-            if let assertionID = assertionControl.createAssertion(
-                type: kIOPMAssertionTypePreventUserIdleDisplaySleep,
-                name: "AetherSwitch Keep Awake",
-                timeout: timeout
-            ) {
-                keepAwakeAssertionID = assertionID
-                keepAwakeDuration = duration
-                keepAwakeExpiresAt = timeout.map { nowProvider().addingTimeInterval($0) }
-                self.lowBatteryAutoRelease = lowBatteryAutoRelease
-                self.lowBatteryThreshold = clampedThreshold
-                lastKeepAwakeReleaseReason = nil
-                defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
-                saveKeepAwake(duration == .indefinite && timeoutOverride == nil)
-
-                if lowBatteryAutoRelease {
-                    powerSourceMonitor.startObserving { [weak self] powerState in
-                        self?.handlePowerSourceChange(powerState)
-                    }
-                }
-                if scheduleExpiryCallback, let timeout, timeout > 0 {
-                    scheduleExpiryTimerLocked(after: timeout)
-                }
-
-                notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
-                isActiveResult = true
-            } else {
+            if lowBatteryAutoRelease,
+               isLowBatteryTriggered(powerSourceMonitor.currentPowerState(), threshold: clampedThreshold) {
                 keepAwakeDuration = duration
                 self.lowBatteryAutoRelease = lowBatteryAutoRelease
                 self.lowBatteryThreshold = clampedThreshold
+                lastKeepAwakeReleaseReason = .lowBattery
                 defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
                 saveKeepAwake(false)
                 notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
                 isActiveResult = false
+            } else {
+                let timeout: TimeInterval? = timeoutOverride ?? (duration == .indefinite ? nil : TimeInterval(duration.rawValue))
+                if let assertionID = assertionControl.createAssertion(
+                    type: kIOPMAssertionTypePreventUserIdleDisplaySleep,
+                    name: "AetherSwitch Keep Awake",
+                    timeout: timeout
+                ) {
+                    keepAwakeAssertionID = assertionID
+                    keepAwakeDuration = duration
+                    keepAwakeDeadlineMonotonic = timeout.map { monotonicNowProvider() + $0 }
+                    keepAwakeExpiresAt = timeout.map { nowProvider().addingTimeInterval($0) }
+                    self.lowBatteryAutoRelease = lowBatteryAutoRelease
+                    self.lowBatteryThreshold = clampedThreshold
+                    lastKeepAwakeReleaseReason = nil
+                    defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
+                    saveKeepAwake(duration == .indefinite && timeoutOverride == nil)
+
+                    if lowBatteryAutoRelease {
+                        powerSourceMonitor.startObserving { [weak self] powerState in
+                            self?.handlePowerSourceChange(powerState)
+                        }
+                    }
+                    if scheduleExpiryCallback, let timeout, timeout > 0 {
+                        scheduleExpiryTimerLocked(after: timeout)
+                    }
+
+                    notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+                    isActiveResult = true
+                } else {
+                    keepAwakeDuration = duration
+                    self.lowBatteryAutoRelease = lowBatteryAutoRelease
+                    self.lowBatteryThreshold = clampedThreshold
+                    defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
+                    saveKeepAwake(false)
+                    notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+                    isActiveResult = false
+                }
             }
         }
         lock.unlock()
@@ -607,8 +632,14 @@ public final class SwitchManager: @unchecked Sendable {
         defaults.synchronize()
         if keepAwakeAssertionID != 0 {
             if enabled {
-                powerSourceMonitor.startObserving { [weak self] powerState in
-                    self?.handlePowerSourceChange(powerState)
+                if isLowBatteryTriggered(powerSourceMonitor.currentPowerState(), threshold: lowBatteryThreshold) {
+                    cleanupKeepAwakeResourcesLocked()
+                    lastKeepAwakeReleaseReason = .lowBattery
+                    saveKeepAwake(false)
+                } else {
+                    powerSourceMonitor.startObserving { [weak self] powerState in
+                        self?.handlePowerSourceChange(powerState)
+                    }
                 }
             } else {
                 powerSourceMonitor.stopObserving()
@@ -643,14 +674,16 @@ public final class SwitchManager: @unchecked Sendable {
         )
     }
 
+    private func isLowBatteryTriggered(_ powerState: PowerSourceState, threshold: Int) -> Bool {
+        powerState.isOnBattery && (powerState.batteryPercentage.map { $0 <= threshold } ?? false)
+    }
+
     private func handlePowerSourceChange(_ powerState: PowerSourceState) {
         let notification: (status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)?
         lock.lock()
         if keepAwakeAssertionID != 0,
            lowBatteryAutoRelease,
-           powerState.isOnBattery,
-           let percentage = powerState.batteryPercentage,
-           percentage <= lowBatteryThreshold {
+           isLowBatteryTriggered(powerState, threshold: lowBatteryThreshold) {
             cleanupKeepAwakeResourcesLocked()
             lastKeepAwakeReleaseReason = .lowBattery
             saveKeepAwake(false)
@@ -674,7 +707,8 @@ public final class SwitchManager: @unchecked Sendable {
             self?.handleExpiryTimerFired(timerID: timerID)
         }
         expiryWorkItem = workItem
-        DispatchQueue.global(qos: .utility).asyncAfter(wallDeadline: .now() + clampedDelay, execute: workItem)
+        // 使用单调截止时间对齐内核 IOPMAssertion 超时，避免 NTP 校时或系统时钟调整引起漂移。
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + clampedDelay, execute: workItem)
     }
 
     private func handleExpiryTimerFired(timerID: UUID) {
@@ -695,15 +729,18 @@ public final class SwitchManager: @unchecked Sendable {
 
     private func syncExpiryIfNeededLocked(rescheduleIfEarly: Bool = false) -> (expired: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?) {
         if keepAwakeAssertionID != 0,
-           let expiresAt = keepAwakeExpiresAt {
-            let remaining = expiresAt.timeIntervalSince(nowProvider())
+           let deadline = keepAwakeDeadlineMonotonic {
+            let remaining = deadline - monotonicNowProvider()
             if remaining <= 0 {
                 cleanupKeepAwakeResourcesLocked()
                 lastKeepAwakeReleaseReason = .timeout
                 saveKeepAwake(false)
                 return (true, snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
-            } else if rescheduleIfEarly && scheduleExpiryCallback && expiryWorkItem == nil {
-                scheduleExpiryTimerLocked(after: remaining)
+            } else {
+                keepAwakeExpiresAt = nowProvider().addingTimeInterval(remaining)
+                if rescheduleIfEarly && scheduleExpiryCallback && expiryWorkItem == nil {
+                    scheduleExpiryTimerLocked(after: remaining)
+                }
             }
         }
         return (false, snapshotKeepAwakeStatusLocked(), nil)
@@ -730,6 +767,7 @@ public final class SwitchManager: @unchecked Sendable {
             keepAwakeAssertionID = 0
         }
         keepAwakeExpiresAt = nil
+        keepAwakeDeadlineMonotonic = nil
     }
 
     private func saveKeepAwake(_ enabled: Bool) {
@@ -754,9 +792,12 @@ public final class SwitchManager: @unchecked Sendable {
         if currentHidden == hidden {
             return currentHidden
         }
-        // 隐藏桌面即 CreateDesktop = false
+        // 隐藏桌面即 CreateDesktop = false；若重启 Finder 失败则回滚偏好，防止静默假成功。
         guard finder.write("CreateDesktop", value: !hidden) else { return currentHidden }
-        guard finder.restartWithStatus() else { return finder.isDesktopHidden() }
+        guard finder.restartWithStatus() else {
+            _ = finder.write("CreateDesktop", value: !currentHidden)
+            return finder.isDesktopHidden()
+        }
         return finder.isDesktopHidden()
     }
 
@@ -767,7 +808,10 @@ public final class SwitchManager: @unchecked Sendable {
 
         // 隐藏桌面即 CreateDesktop = false；写入值等于当前“已隐藏”状态取反后的目标反面。
         guard finder.write("CreateDesktop", value: currentHidden) else { return currentHidden }
-        _ = finder.restartWithStatus()
+        guard finder.restartWithStatus() else {
+            _ = finder.write("CreateDesktop", value: !currentHidden)
+            return finder.isDesktopHidden()
+        }
         return finder.isDesktopHidden()
     }
 
@@ -779,7 +823,10 @@ public final class SwitchManager: @unchecked Sendable {
         let currentVisible = finder.isHiddenFilesVisible()
 
         guard finder.write("AppleShowAllFiles", value: !currentVisible) else { return currentVisible }
-        _ = finder.restartWithStatus()
+        guard finder.restartWithStatus() else {
+            _ = finder.write("AppleShowAllFiles", value: currentVisible)
+            return finder.isHiddenFilesVisible()
+        }
         return finder.isHiddenFilesVisible()
     }
 

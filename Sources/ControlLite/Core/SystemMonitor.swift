@@ -200,6 +200,12 @@ public final class SystemMonitor: @unchecked Sendable {
     private let selectionLock = NSLock()
     private var pendingDiskPath: String?
     private var pendingNetworkInterface: String?
+    private var pendingBaselineReset = false
+    private var pendingFoldVisibleMetrics: Set<MenuBarMetric>?
+    private static let maintenanceQueue = DispatchQueue(
+        label: "com.aethernative.aetherswitch.monitor.maintenance",
+        qos: .utility
+    )
 
     var cpuTemperatureSampleCountForTesting: Int {
         sampleLock.lock()
@@ -211,6 +217,12 @@ public final class SystemMonitor: @unchecked Sendable {
         sampleLock.lock()
         defer { sampleLock.unlock() }
         return gpuService != 0
+    }
+
+    var hasActiveDetailedCPUBufferForTesting: Bool {
+        sampleLock.lock()
+        defer { sampleLock.unlock() }
+        return prevCpuInfo != nil
     }
 
     var selectedDiskPathForTesting: String {
@@ -233,12 +245,22 @@ public final class SystemMonitor: @unchecked Sendable {
 
     private func applyPendingSelections() {
         selectionLock.lock()
+        let shouldResetBaselines = pendingBaselineReset
+        pendingBaselineReset = false
+        let foldVisible = pendingFoldVisibleMetrics
+        pendingFoldVisibleMetrics = nil
         let diskPath = pendingDiskPath
         pendingDiskPath = nil
         let netInterface = pendingNetworkInterface
         pendingNetworkInterface = nil
         selectionLock.unlock()
 
+        if shouldResetBaselines {
+            resetSamplingBaselinesLocked()
+        }
+        if let foldVisible {
+            releaseExpandedResourcesLocked(keepingVisible: foldVisible)
+        }
         if let diskPath, preferredDiskPath != diskPath {
             preferredDiskPath = diskPath
             cachedCapacity = nil
@@ -249,6 +271,45 @@ public final class SystemMonitor: @unchecked Sendable {
         }
         if let netInterface {
             networkMonitor.select(netInterface, persist: false)
+        }
+    }
+
+    private func resetSamplingBaselinesLocked() {
+        capacityTimestamp = -Double.infinity
+        previousAggregateTicks = nil
+        lastAggregateCPU = CPUDetail(idle: 100)
+        resetCPUDetails()
+        releaseGPUService()
+        networkMonitor.pause()
+        disks.reset()
+        processes.reset()
+        hardware.resetAll()
+        batteryMonitor.reset()
+        accessoryBatteryMonitor.reset()
+    }
+
+    private func releaseExpandedResourcesLocked(keepingVisible visibleMetrics: Set<MenuBarMetric>) {
+        resetCPUDetails()
+        disks.reset()
+        processes.reset()
+        hardware.reset()
+        accessoryBatteryMonitor.reset()
+        cpuHistoryBuffer.removeAll(keepingCapacity: false)
+        gpuHistoryBuffer.removeAll(keepingCapacity: false)
+        ramHistoryBuffer.removeAll(keepingCapacity: false)
+        diskReadHistoryBuffer.removeAll(keepingCapacity: false)
+        diskWriteHistoryBuffer.removeAll(keepingCapacity: false)
+        if !visibleMetrics.contains(.temperature) {
+            hardware.resetTemperature()
+        }
+        if !visibleMetrics.contains(.gpu) {
+            releaseGPUService()
+        }
+        if !visibleMetrics.contains(.cpu) {
+            previousAggregateTicks = nil
+        }
+        if !visibleMetrics.contains(.network) {
+            networkMonitor.pause()
         }
     }
 
@@ -330,19 +391,51 @@ public final class SystemMonitor: @unchecked Sendable {
     }
 
     /// Sleep excludes time from systemUptime; wake must not divide sleep traffic by an awake interval.
+    /// Non-blocking when `sampleLock` is contended by a background tick so `@MainActor` never stalls.
     func resetSamplingBaselines() {
-        sampleLock.lock(); defer { sampleLock.unlock() }
-        capacityTimestamp = -Double.infinity
-        previousAggregateTicks = nil
-        lastAggregateCPU = CPUDetail(idle: 100)
-        resetCPUDetails()
-        releaseGPUService()
-        networkMonitor.pause()
-        disks.reset()
-        processes.reset()
-        hardware.resetAll()
-        batteryMonitor.reset()
-        accessoryBatteryMonitor.reset()
+        selectionLock.lock()
+        pendingBaselineReset = true
+        selectionLock.unlock()
+        if sampleLock.try() {
+            defer { sampleLock.unlock() }
+            applyPendingSelections()
+        } else {
+            Self.maintenanceQueue.async { [weak self] in
+                guard let self else { return }
+                self.sampleLock.lock()
+                defer { self.sampleLock.unlock() }
+                self.applyPendingSelections()
+            }
+        }
+    }
+
+    /// 面板折叠或菜单栏指标清空时立即释放所有展开态高阶采样句柄与缓存，
+    /// 避免 `.iconOnly` 模式（后台定时器停止）永久滞留 `AppleSMC` / `IOAccelerator` / `IOReport` / `prevCpuInfo`。
+    public func releaseExpandedResources(keepingVisible visibleMetrics: Set<MenuBarMetric>) {
+        selectionLock.lock()
+        pendingFoldVisibleMetrics = visibleMetrics
+        selectionLock.unlock()
+        if sampleLock.try() {
+            defer { sampleLock.unlock() }
+            applyPendingSelections()
+        } else {
+            Self.maintenanceQueue.async { [weak self] in
+                guard let self else { return }
+                self.sampleLock.lock()
+                defer { self.sampleLock.unlock() }
+                self.applyPendingSelections()
+            }
+        }
+    }
+
+    /// 供单元测试同步验证折叠态资源回收。
+    func releaseExpandedResourcesSync(keepingVisible visibleMetrics: Set<MenuBarMetric>) {
+        sampleLock.lock()
+        defer { sampleLock.unlock() }
+        selectionLock.lock()
+        pendingFoldVisibleMetrics = visibleMetrics
+        selectionLock.unlock()
+        applyPendingSelections()
     }
 
     // MARK: - 采样分流

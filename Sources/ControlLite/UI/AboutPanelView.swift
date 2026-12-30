@@ -272,7 +272,8 @@ final class AboutPanelView: NSStackView {
         let linkRows: [(String, String, String?, Int)] = [
             (L10n.string("about.website"), "globe", "aethernative.com", 0),
             (L10n.string("about.github"), "chevron.left.forwardslash.chevron.right", "bcblr1993", 1),
-            (L10n.string("about.issues"), "exclamationmark.bubble", nil, 2)
+            (L10n.string("about.issues"), "exclamationmark.bubble", nil, 2),
+            (L10n.string("about.licenses"), "doc.text", "MIT", 3)
         ]
 
         for (index, item) in linkRows.enumerated() {

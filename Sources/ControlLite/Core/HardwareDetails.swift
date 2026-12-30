@@ -18,8 +18,8 @@ final class ReportChannels {
     typealias Integer = @convention(c) (CFDictionary?, Int32) -> Int64
     typealias Merge = @convention(c) (CFDictionary?, CFDictionary?, CFTypeRef?) -> Void
     private let library: UnsafeMutableRawPointer
-    private let subscription: CFTypeRef
-    private let channels: CFMutableDictionary
+    private var subscription: CFTypeRef?
+    private var channels: CFMutableDictionary?
     private let samples: Samples
     private let delta: Delta
     let name: Name, group: Name, subgroup: Name, unit: Name, stateName: StateName
@@ -63,11 +63,16 @@ final class ReportChannels {
         Self.instanceCounter.withLock { $0 += 1 }
     }
     deinit {
+        // 先显式释放全部由 libIOReport 创建的 CF 对象，再 dlclose 动态库，避免 finalize 悬空指针。
+        previous = nil
+        subscription = nil
+        channels = nil
         Self.instanceCounter.withLock { $0 -= 1 }
         dlclose(library)
     }
     func read() -> (items: [CFDictionary], elapsed: Double)? {
-        guard let sample = samples(subscription, channels, nil)?.takeRetainedValue() else { previous = nil; return nil }
+        guard let subscription, let channels,
+              let sample = samples(subscription, channels, nil)?.takeRetainedValue() else { previous = nil; return nil }
         let now = ProcessInfo.processInfo.systemUptime
         defer { previous = sample; previousTime = now }
         guard let previous, now > previousTime,

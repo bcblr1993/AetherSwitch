@@ -291,6 +291,8 @@ public enum L10n {
         "settings.network_color": "数值着色",
         "settings.network_download_first": "下载在上",
         "settings.reset": "恢复默认外观",
+        "settings.style_inactive_notice": "当前样式非「Stats 状态栏」，以下各列设置仅在 Stats 模式下生效。",
+        "settings.switch_to_stats_columns": "切换为 Stats 状态栏",
 
         // Overview metric cards
         "card.cpu": "CPU",
@@ -464,7 +466,7 @@ public enum L10n {
         "detail.disk_temp": "磁盘温度",
         "detail.disk_life_spare": "剩余寿命 / 备用",
         "detail.disk_power_on": "通电时长",
-        "detail.hours_format": "%d 小时",
+        "detail.hours_format": "%llu 小时",
         "detail.battery_status": "电池状态",
         "detail.battery_temp": "电池温度",
         "detail.battery_remaining": "预计剩余时间",
@@ -496,10 +498,10 @@ public enum L10n {
         "selector.network_vpn_format": "VPN / 隧道 (%@)",
         "toggle.show_in_menubar": "在菜单栏显示",
         "toggle.show_temp_in_menubar": "在菜单栏显示温度",
-        "note.cpu": "进程 CPU 百分比可跨多个核心，系统利用率按全部核心归一化。",
+        "note.cpu": "进程 CPU 百分比可跨多个核心，系统利用率按全部核心归一化；非特权模式仅统计当前用户进程。",
         "note.gpu": "帧率汇总各屏幕实际呈现次数；神经引擎功率来自系统能量计数。",
         "note.ram": "可回收文件缓存不计入应用内存；内存压力采用系统等级。",
-        "note.disk": "速率属于所选卷的物理设备；APFS 容量由容器共享，SMART 取决于设备支持。",
+        "note.disk": "速率属于所选卷的物理设备；APFS 容量由容器共享且不含系统可清除空间，SMART 取决于设备支持。",
         "note.battery": "电池数据每 30 秒更新；剩余时间由系统估计，不支持的指标显示不可用。",
         "note.network": "自动跟随主接口；累计仅含本次监测期间，切换接口后重新计数。Wi-Fi 名称受系统定位权限限制；曲线为本页最近 60 个采样点。",
 
@@ -528,6 +530,7 @@ public enum L10n {
         "about.website": "官方网站",
         "about.github": "GitHub",
         "about.issues": "问题反馈",
+        "about.licenses": "开源许可声明",
         "about.back": "返回",
 
         // Core, Brightness, Login Item & AppIntents
@@ -692,6 +695,8 @@ public enum L10n {
         "settings.network_color": "Colorize",
         "settings.network_download_first": "Download Top",
         "settings.reset": "Reset to Defaults",
+        "settings.style_inactive_notice": "Current style is not Stats Columns; column settings apply only in Stats Columns mode.",
+        "settings.switch_to_stats_columns": "Switch to Stats Columns",
 
         // Overview metric cards
         "card.cpu": "CPU",
@@ -865,7 +870,7 @@ public enum L10n {
         "detail.disk_temp": "Disk Temperature",
         "detail.disk_life_spare": "Life / Spare",
         "detail.disk_power_on": "Power-On Hours",
-        "detail.hours_format": "%d h",
+        "detail.hours_format": "%llu h",
         "detail.battery_status": "Battery Status",
         "detail.battery_temp": "Battery Temperature",
         "detail.battery_remaining": "Time Remaining",
@@ -897,10 +902,10 @@ public enum L10n {
         "selector.network_vpn_format": "VPN / Tunnel (%@)",
         "toggle.show_in_menubar": "Show in Menu Bar",
         "toggle.show_temp_in_menubar": "Show Temperature in Menu Bar",
-        "note.cpu": "Per-process CPU% can exceed 100% across cores; system usage is normalized across all cores.",
+        "note.cpu": "Per-process CPU% can exceed 100% across cores; system usage is normalized across all cores; only current-user processes are listed.",
         "note.gpu": "FPS aggregates actual presentations across displays; ANE power comes from system energy counters.",
         "note.ram": "Reclaimable file cache is excluded from App Memory; pressure reflects macOS system levels.",
-        "note.disk": "Throughput reflects the physical drive; APFS capacity is shared by the container; SMART depends on hardware support.",
+        "note.disk": "Throughput reflects the physical drive; APFS capacity is shared by the container and excludes purgeable space; SMART depends on hardware support.",
         "note.battery": "Battery metrics refresh every 30s; remaining time is estimated by macOS.",
         "note.network": "Follows primary interface automatically; totals count the current session and reset on switch. Wi-Fi name requires Location Services; chart shows the last 60 samples.",
 
@@ -929,6 +934,7 @@ public enum L10n {
         "about.website": "Official Website",
         "about.github": "GitHub",
         "about.issues": "Issues",
+        "about.licenses": "Open Source Licenses",
         "about.back": "Back",
 
         // Core, Brightness, Login Item & AppIntents

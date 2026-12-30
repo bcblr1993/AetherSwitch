@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// 原生同步绘制。字体、Mini 尺寸及 2pt 间距参考 Stats v3.0.20（MIT）。
 final class MenuBarStatusView: NSView {
@@ -7,6 +8,23 @@ final class MenuBarStatusView: NSView {
     private var rasterColumns: Set<MenuBarMetric>?
     private var dirtyColumns = Set<MenuBarMetric>()
     private var rasterCache: (width: Int, height: Int, scale: CGFloat, context: CGContext)?
+    private var accessibilityDisplaySubscription: AnyCancellable?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        accessibilityDisplaySubscription = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.rasterCache = nil
+                    self?.needsDisplay = true
+                }
+            }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         guard let layer else { return }

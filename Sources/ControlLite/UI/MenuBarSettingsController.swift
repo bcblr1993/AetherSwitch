@@ -112,6 +112,13 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
     private let networkUnits = NSButton(checkboxWithTitle: L10n.string("settings.network_units"), target: nil, action: nil)
     private let networkColor = NSButton(checkboxWithTitle: L10n.string("settings.network_color"), target: nil, action: nil)
     private let networkOrder = NSButton(checkboxWithTitle: L10n.string("settings.network_download_first"), target: nil, action: nil)
+    private var styleNoticeBanner: NSView?
+    private var styleNoticeLabel: NSTextField?
+    private var switchToStatsButton: NSButton?
+    var isStyleInactiveNoticeVisibleForTesting: Bool {
+        guard let banner = styleNoticeBanner else { return false }
+        return !banner.isHidden
+    }
 
     private static let windowWidth: CGFloat = 604
     private static let contentInsetX: CGFloat = 18
@@ -160,6 +167,9 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
                 if self.refreshInterval.indexOfSelectedItem != targetIndex {
                     self.refreshInterval.selectItem(at: targetIndex)
                 }
+            })
+            subscriptions.insert(state.$menuBarStyle.sink { [weak self] style in
+                self?.updateStyleNotice(for: style)
             })
         }
         window.center()
@@ -311,11 +321,13 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         spacing.controlSize = .small
         spacing.target = self
         spacing.action = #selector(changeSpacing)
+        spacing.setAccessibilityLabel(L10n.string("settings.spacing"))
 
         font.addItems(withTitles: [L10n.string("settings.font.system"), L10n.string("settings.font.monospaced")])
         font.controlSize = .small
         font.target = self
         font.action = #selector(changeFont)
+        font.setAccessibilityLabel(L10n.string("settings.font"))
         placeRow(
             [
                 .text(L10n.string("settings.spacing"), font: bodyFont, color: .secondaryLabelColor, width: nil),
@@ -504,6 +516,36 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         reset.sizeToFit()
         reset.frame = NSRect(x: Self.contentInsetX, y: y, width: max(112, reset.fittingSize.width + 8), height: 22)
         canvas.addSubview(reset)
+
+        // 当用户处于非 Stats 状态栏样式时，在底栏右侧展示内联提示与一键切换按钮，避免修改列设置后“静默无效”的困惑。
+        let noticeStartX = reset.frame.maxX + 12
+        let noticeWidth = max(120, Self.windowWidth - Self.contentInsetX - noticeStartX)
+        let banner = NSView(frame: NSRect(x: noticeStartX, y: y - 2, width: noticeWidth, height: 26))
+        let switchBtn = NSButton(
+            title: L10n.string("settings.switch_to_stats_columns"),
+            target: self,
+            action: #selector(switchToStatsColumns)
+        )
+        switchBtn.bezelStyle = .rounded
+        switchBtn.controlSize = .small
+        switchBtn.sizeToFit()
+        let btnW = min(noticeWidth * 0.45, max(96, switchBtn.fittingSize.width + 6))
+        switchBtn.frame = NSRect(x: noticeWidth - btnW, y: 2, width: btnW, height: 22)
+
+        let noticeText = NSTextField(labelWithString: L10n.string("settings.style_inactive_notice"))
+        noticeText.font = NSFont.systemFont(ofSize: 10.5)
+        noticeText.textColor = .systemOrange
+        noticeText.lineBreakMode = .byTruncatingTail
+        noticeText.toolTip = L10n.string("settings.style_inactive_notice")
+        noticeText.frame = NSRect(x: 0, y: 5, width: max(40, noticeWidth - btnW - 8), height: 15)
+
+        banner.addSubview(noticeText)
+        banner.addSubview(switchBtn)
+        banner.isHidden = state.menuBarStyle == .statsColumns
+        canvas.addSubview(banner)
+        styleNoticeBanner = banner
+        styleNoticeLabel = noticeText
+        switchToStatsButton = switchBtn
         y += 34
 
         let finalSize = NSSize(width: Self.windowWidth, height: y)
@@ -621,5 +663,15 @@ final class MenuBarSettingsController: NSWindowController, NSWindowDelegate {
         preferences.order.insert(removed, at: destination)
         state.menuBarPreferences = preferences
     }
+    private func updateStyleNotice(for style: MenuBarStyle) {
+        let inactive = style != .statsColumns
+        styleNoticeBanner?.isHidden = !inactive
+        previewContainer.alphaValue = inactive ? 0.55 : 1.0
+    }
+
+    @objc private func switchToStatsColumns() {
+        state.menuBarStyle = .statsColumns
+    }
+
     @objc private func resetPreferences() { state.menuBarPreferences = MenuBarPreferences() }
 }

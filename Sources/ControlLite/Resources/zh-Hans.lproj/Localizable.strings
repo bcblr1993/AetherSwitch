@@ -95,6 +95,8 @@
 "settings.network_color" = "数值着色";
 "settings.network_download_first" = "下载在上";
 "settings.reset" = "恢复默认外观";
+"settings.style_inactive_notice" = "当前样式非「Stats 状态栏」，以下各列设置仅在 Stats 模式下生效。";
+"settings.switch_to_stats_columns" = "切换为 Stats 状态栏";
 
 "card.cpu" = "CPU";
 "card.gpu" = "GPU";
@@ -260,7 +262,7 @@
 "detail.disk_temp" = "磁盘温度";
 "detail.disk_life_spare" = "剩余寿命 / 备用";
 "detail.disk_power_on" = "通电时长";
-"detail.hours_format" = "%d 小时";
+"detail.hours_format" = "%llu 小时";
 "detail.battery_status" = "电池状态";
 "detail.battery_temp" = "电池温度";
 "detail.battery_remaining" = "预计剩余时间";
@@ -291,10 +293,10 @@
 "selector.network_vpn_format" = "VPN / 隧道 (%@)";
 "toggle.show_in_menubar" = "在菜单栏显示";
 "toggle.show_temp_in_menubar" = "在菜单栏显示温度";
-"note.cpu" = "进程 CPU 百分比可跨多个核心，系统利用率按全部核心归一化。";
+"note.cpu" = "进程 CPU 百分比可跨多个核心，系统利用率按全部核心归一化；非特权模式仅统计当前用户进程。";
 "note.gpu" = "帧率汇总各屏幕实际呈现次数；神经引擎功率来自系统能量计数。";
 "note.ram" = "可回收文件缓存不计入应用内存；内存压力采用系统等级。";
-"note.disk" = "速率属于所选卷的物理设备；APFS 容量由容器共享，SMART 取决于设备支持。";
+"note.disk" = "速率属于所选卷的物理设备；APFS 容量由容器共享且不含系统可清除空间，SMART 取决于设备支持。";
 "note.battery" = "电池数据每 30 秒更新；剩余时间由系统估计，不支持的指标显示不可用。";
 "note.network" = "自动跟随主接口；累计仅含本次监测期间，切换接口后重新计数。Wi-Fi 名称受系统定位权限限制；曲线为本页最近 60 个采样点。";
 
@@ -322,6 +324,7 @@
 "about.website" = "官方网站";
 "about.github" = "GitHub";
 "about.issues" = "问题反馈";
+"about.licenses" = "开源许可声明";
 "about.back" = "返回";
 
 "uptime.days_hours_format" = "%d天%d小时";

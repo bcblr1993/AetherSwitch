@@ -650,14 +650,19 @@ final class DashboardSwitchView: DashboardCardView {
             control.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
         if restartsFinder {
-            control.setAccessibilityHelp(L10n.string("switch.restarts_finder_hint"))
+            let hint = L10n.string("switch.restarts_finder_hint")
+            control.setAccessibilityHelp(hint)
+            control.toolTip = hint
+            toolTip = hint
         }
         if index == 0 {
-            let button = NSButton(
-                image: NSImage(systemSymbolName: "chevron.down.circle", accessibilityDescription: L10n.string("keep_awake.options_button_label"))!,
-                target: self,
-                action: #selector(showKeepAwakeOptions(_:))
-            )
+            let optionsLabel = L10n.string("keep_awake.options_button_label")
+            let button: NSButton
+            if let symbol = NSImage(systemSymbolName: "chevron.down.circle", accessibilityDescription: optionsLabel) {
+                button = NSButton(image: symbol, target: self, action: #selector(showKeepAwakeOptions(_:)))
+            } else {
+                button = NSButton(title: "▾", target: self, action: #selector(showKeepAwakeOptions(_:)))
+            }
             button.isBordered = false
             button.symbolConfiguration = .init(pointSize: 12, weight: .medium)
             button.contentTintColor = .secondaryLabelColor
@@ -845,7 +850,15 @@ final class DashboardSwitchView: DashboardCardView {
             }
             symbol(Self.symbols[index], in: badge, size: 12, tint: active ? Palette.accent : .secondaryLabelColor)
             let textWidth = descriptionTextWidth
-            text(L10n.string(Self.titleKeys[index]), in: NSRect(x: 42, y: 5, width: textWidth, height: 17), font: Palette.bodyStrong, minimumFontSize: 10.5)
+            let title = L10n.string(Self.titleKeys[index])
+            text(title, in: NSRect(x: 42, y: 5, width: textWidth, height: 17), font: Palette.bodyStrong, minimumFontSize: 10.5)
+            if restartsFinder {
+                let titleWidth = ceil((title as NSString).size(withAttributes: [.font: Palette.bodyStrong]).width)
+                let iconX = 42 + min(titleWidth + 4, max(0, textWidth - 13))
+                if iconX + 11 <= 42 + textWidth {
+                    symbol("arrow.clockwise", in: NSRect(x: iconX, y: 7.5, width: 11, height: 11), size: 8.5, weight: .medium, tint: .tertiaryLabelColor)
+                }
+            }
             text(currentDescription, in: NSRect(x: 42, y: 22, width: textWidth, height: 15), font: Palette.caption, color: .secondaryLabelColor, minimumFontSize: 9.0)
         }
     }

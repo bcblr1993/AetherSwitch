@@ -128,7 +128,7 @@ final class DetailVisualView: DashboardCardView {
                 historyGraph(metrics.cpuHistory, in: loadChart, tint: Palette.accent, maximum: 100)
                 segmentedRing(
                     center: NSPoint(x: width / 2, y: 42),
-                    radius: 29,
+                    radius: 30,
                     lineWidth: 7,
                     values: [(metrics.cpuUserUsage, Palette.accent), (metrics.cpuSystemUsage, Palette.secondarySeries)]
                 )
@@ -215,13 +215,15 @@ final class DetailVisualView: DashboardCardView {
         let centers: [CGFloat] = [sideInset, bounds.width / 2, bounds.width - sideInset]
         for index in 0..<3 {
             let primary = index == 1
-            ring(
-                center: NSPoint(x: centers[index], y: 42),
-                radius: primary ? 30 : 23,
-                lineWidth: primary ? 7 : 5,
-                percent: available[index] && !(primary && kind == "cpu") ? values[index].0 : 0,
-                tint: values[index].2
-            )
+            if !(primary && kind == "cpu") {
+                ring(
+                    center: NSPoint(x: centers[index], y: 42),
+                    radius: primary ? 30 : 23,
+                    lineWidth: primary ? 7 : 5,
+                    percent: available[index] ? values[index].0 : 0,
+                    tint: values[index].2
+                )
+            }
             text(
                 formatted?[index] ?? (available[index] ? String(format: "%.0f%%", values[index].0) : "—"),
                 in: NSRect(x: centers[index] - 30, y: primary ? 32 : 34, width: 60, height: 20),

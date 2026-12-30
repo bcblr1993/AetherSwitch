@@ -120,8 +120,9 @@ public final class BrightnessManager: ObservableObject {
         }
     }
     private struct NativeTransitionGuard {
-        var from: Double
-        let target: Double
+        var low: Double
+        var high: Double
+        var target: Double
         let expiresAt: ContinuousClock.Instant
     }
 
@@ -133,6 +134,8 @@ public final class BrightnessManager: ObservableObject {
     private var pendingDisplayValues: [CGDirectDisplayID: Double] = [:]
     private var activePerDisplayID: CGDirectDisplayID?
     private var nativeTransitionGuards: [CGDirectDisplayID: NativeTransitionGuard] = [:]
+    private var lastObservedNativeValues: [CGDirectDisplayID: Double] = [:]
+    private var lastRefreshUptime: TimeInterval = -Double.infinity
     private var needsRefresh = false
     private var needsNativeRead = false
     private var forwardedNativeValues: [UInt32: Double] = [:]
@@ -182,6 +185,15 @@ public final class BrightnessManager: ObservableObject {
         startWorker()
     }
 
+    /// 面板展开时节流复用最近 3 秒内的发现结果，减少多外屏 I2C 重复扫描；显式刷新与热插拔仍直接调用 `refresh()`。
+    func refreshIfStale(maxAge: TimeInterval = 3.0) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if snapshot.hasRefreshed && (now - lastRefreshUptime) < maxAge {
+            return
+        }
+        refresh()
+    }
+
     func setBrightness(_ value: Double) {
         guard !systemObservationStopped, value.isFinite, snapshot.canAdjust else { return }
         let value = min(1, max(0, value))
@@ -215,12 +227,19 @@ public final class BrightnessManager: ObservableObject {
         let targetDisplay = snapshot.displays[index]
         let scheduled = hardware.updateBrightnessTarget(clamped, displays: [targetDisplay])
         var next = snapshot
-        if targetDisplay.control == .native && scheduled.contains(displayID) {
+        if targetDisplay.control == .native {
+            let observedAnchor = lastObservedNativeValues[displayID] ?? targetDisplay.value ?? clamped
+            let existing = nativeTransitionGuards[displayID]
+            let low = min(existing?.low ?? observedAnchor, observedAnchor, clamped)
+            let high = max(existing?.high ?? observedAnchor, observedAnchor, clamped)
             nativeTransitionGuards[displayID] = NativeTransitionGuard(
-                from: targetDisplay.value ?? clamped,
+                low: low,
+                high: high,
                 target: clamped,
                 expiresAt: .now + .milliseconds(1500)
             )
+        }
+        if targetDisplay.control == .native && scheduled.contains(displayID) {
             next.displays[index].value = clamped
             next.displays[index].issue = nil
             forwardedNativeValues[displayID] = clamped
@@ -231,13 +250,6 @@ public final class BrightnessManager: ObservableObject {
             }
             snapshot = next
             return
-        }
-        if targetDisplay.control == .native {
-            nativeTransitionGuards[displayID] = NativeTransitionGuard(
-                from: targetDisplay.value ?? clamped,
-                target: clamped,
-                expiresAt: .now + .milliseconds(1500)
-            )
         }
         pendingDisplayValues[displayID] = clamped
         next.pendingDisplayOverrides[displayID] = clamped
@@ -323,9 +335,16 @@ public final class BrightnessManager: ObservableObject {
                 // Refresh cannot acknowledge changes not yet sent to followers.
                 let nativeIDs = Set(displays.filter { $0.control == .native }.map(\.id))
                 forwardedNativeValues = forwardedNativeValues.filter { nativeIDs.contains($0.key) }
-                for display in displays where display.control == .native && forwardedNativeValues[display.id] == nil {
-                    forwardedNativeValues[display.id] = display.value
+                lastObservedNativeValues = lastObservedNativeValues.filter { nativeIDs.contains($0.key) }
+                for display in displays where display.control == .native {
+                    if let val = display.value {
+                        lastObservedNativeValues[display.id] = val
+                    }
+                    if forwardedNativeValues[display.id] == nil {
+                        forwardedNativeValues[display.id] = display.value
+                    }
                 }
+                lastRefreshUptime = ProcessInfo.processInfo.systemUptime
                 snapshot.hasRefreshed = true
                 if pendingValue == nil { snapshot.value = displays.first(where: \.isControllable)?.value ?? 0.5 }
             }
@@ -426,16 +445,16 @@ public final class BrightnessManager: ObservableObject {
         let now = ContinuousClock.now
         var guardedIDs: Set<CGDirectDisplayID> = []
         for display in readings {
-            guard let value = display.value, var guardWindow = nativeTransitionGuards[display.id] else { continue }
+            guard let value = display.value else { continue }
+            lastObservedNativeValues[display.id] = value
+            guard let guardWindow = nativeTransitionGuards[display.id] else { continue }
             if now >= guardWindow.expiresAt || abs(value - guardWindow.target) < 0.005 {
                 nativeTransitionGuards.removeValue(forKey: display.id)
                 continue
             }
-            let lower = min(guardWindow.from, guardWindow.target) - 0.02
-            let upper = max(guardWindow.from, guardWindow.target) + 0.02
+            let lower = guardWindow.low - 0.02
+            let upper = guardWindow.high + 0.02
             if value >= lower && value <= upper {
-                guardWindow.from = value
-                nativeTransitionGuards[display.id] = guardWindow
                 guardedIDs.insert(display.id)
             } else {
                 nativeTransitionGuards.removeValue(forKey: display.id)

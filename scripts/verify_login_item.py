@@ -24,6 +24,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="aetherswitch-login-gate-") as directory:
         log = pathlib.Path(directory) / "login-item.json"
         environment = os.environ.copy()
+        environment["AETHERSWITCH_ENABLE_ACCEPTANCE"] = "1"
         environment["AETHERSWITCH_ACCEPTANCE_LOG"] = str(log)
         cmd = [str(executable), "--acceptance-login-item-cycle"]
         if args.lang:

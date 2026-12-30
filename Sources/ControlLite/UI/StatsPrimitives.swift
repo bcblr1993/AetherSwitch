@@ -137,13 +137,15 @@ final class SurfaceContainerStackView: NSStackView {
     }
 }
 
-/// 自定义胶囊分段标签栏（继承 NSSegmentedControl，非图层化直接绘制）。
+/// 自定义胶囊分段标签栏（继承 NSSegmentedControl，非图层化直接绘制，支持完整键盘焦点、方向键切换与 VoiceOver 几何同步）。
 @MainActor
 final class GlassPillSegmentedControl: NSSegmentedControl {
     private var hoveredSegment: Int?
     private var trackingAreaRef: NSTrackingArea?
+    private var isFocusedForRing = false
 
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
 
     override var selectedSegment: Int {
         didSet {
@@ -156,6 +158,65 @@ final class GlassPillSegmentedControl: NSSegmentedControl {
     override var intrinsicContentSize: NSSize {
         // 保持 fittingSize <= 270pt，同时由外层约束拉伸至面板全宽（296pt）。
         NSSize(width: 268, height: 28)
+    }
+
+    override func layout() {
+        super.layout()
+        // 同步各段宽度至底层 NSSegmentedControl cell，确保系统 Tooltip 与 VoiceOver 命中框与自绘胶囊完全对齐。
+        let rects = segmentRects()
+        for (idx, rect) in rects.enumerated() where idx < segmentCount {
+            if abs(width(forSegment: idx) - rect.width) > 0.5 {
+                setWidth(rect.width, forSegment: idx)
+            }
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            isFocusedForRing = true
+            needsDisplay = true
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            isFocusedForRing = false
+            needsDisplay = true
+        }
+        return resigned
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let count = segmentCount
+        guard count > 0 else { super.keyDown(with: event); return }
+        switch event.keyCode {
+        case 123: // Left Arrow
+            let base = selectedSegment >= 0 ? selectedSegment : 0
+            let next = (base - 1 + count) % count
+            if isEnabled(forSegment: next) {
+                selectedSegment = next
+                _ = sendAction(action, to: target)
+            }
+        case 124: // Right Arrow
+            let base = selectedSegment >= 0 ? selectedSegment : -1
+            let next = (base + 1) % count
+            if isEnabled(forSegment: next) {
+                selectedSegment = next
+                _ = sendAction(action, to: target)
+            }
+        case 49, 36, 76: // Space / Return / Enter
+            if selectedSegment >= 0, isEnabled(forSegment: selectedSegment) {
+                _ = sendAction(action, to: target)
+            } else if isEnabled(forSegment: 0) {
+                selectedSegment = 0
+                _ = sendAction(action, to: target)
+            }
+        default:
+            super.keyDown(with: event)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -246,8 +307,13 @@ final class GlassPillSegmentedControl: NSSegmentedControl {
             let trackPath = NSBezierPath(roundedRect: outerRect, xRadius: outerRadius, yRadius: outerRadius)
             Palette.segmentTrackFill.setFill()
             trackPath.fill()
-            Palette.cardStroke.setStroke()
-            trackPath.lineWidth = 0.5
+            if isFocusedForRing {
+                Palette.accent.setStroke()
+                trackPath.lineWidth = 1.5
+            } else {
+                Palette.cardStroke.setStroke()
+                trackPath.lineWidth = 0.5
+            }
             trackPath.stroke()
 
             let rects = segmentRects()

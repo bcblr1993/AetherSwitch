@@ -206,7 +206,8 @@ final class Stage2IntegrationTests: XCTestCase {
         L10n.overrideLanguageForTesting = "en"
         XCTAssertEqual(keepAwakeCard.currentDescription, "Auto-released at ≤ 20% battery")
 
-        // 4. Re-enable 1h and advance past expiry -> timeout release hint
+        // 4. Restore AC power, re-enable 1h, and advance past expiry -> timeout release hint
+        powerMonitor.emit(PowerSourceState(isOnBattery: false, batteryPercentage: 85))
         L10n.overrideLanguageForTesting = "zh-Hans"
         state.selectKeepAwakeDuration(.oneHour)
         XCTAssertTrue(state.switches.isKeepAwakeActive)

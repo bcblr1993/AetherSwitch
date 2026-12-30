@@ -134,15 +134,22 @@ final class FollowingBrightnessTransition: Sendable {
     func stop() { state.withLock { $0.stopped = true } }
 }
 
-/// A separate lane for slow DDC writes. There is only one in-flight write and
-/// one latest desired value; obsolete intermediate values never form a queue.
+/// A separate lane for slow DDC writes on a dedicated non-cooperative GCD queue
+/// (avoiding Swift Concurrency cooperative pool starvation). There is only one
+/// in-flight write and one latest desired value; obsolete intermediate values never form a queue.
 final class CoalescedBrightnessWriter: Sendable {
+    private static let ioQueue = DispatchQueue(
+        label: "com.aethernative.aetherswitch.ddc.writer",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
     private struct State {
         var desired: UInt16
         var applied: UInt16
         var failed = false
         var stopped = false
-        var worker: Task<Void, Never>?
+        var running = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
     }
     private let state: OSAllocatedUnfairLock<State>
     private let maximumStep: UInt16
@@ -154,23 +161,29 @@ final class CoalescedBrightnessWriter: Sendable {
     }
     var applied: UInt16 { state.withLock { $0.applied } }
     var failed: Bool { state.withLock { $0.failed } }
-    var isRunning: Bool { state.withLock { $0.worker != nil } }
+    var isRunning: Bool { state.withLock { $0.running } }
     private var mayWrite: Bool { state.withLock { !$0.stopped } }
 
     func request(_ value: UInt16) -> Bool {
-        state.withLock { state in
-            guard !state.stopped, !state.failed else { return false }
+        let shouldStart = state.withLock { state -> Bool? in
+            guard !state.stopped, !state.failed else { return nil }
             state.desired = value
-            if state.desired != state.applied, state.worker == nil {
-                state.worker = Task.detached { [self] in drain() }
+            if state.desired != state.applied, !state.running {
+                state.running = true
+                return true
             }
-            return true
+            return false
         }
+        guard let shouldStart else { return false }
+        if shouldStart {
+            Self.ioQueue.async { [self] in drain() }
+        }
+        return true
     }
     private func drain() {
         while let value = state.withLock({ state -> UInt16? in
             guard !state.stopped, !state.failed, state.desired != state.applied else {
-                state.worker = nil
+                state.running = false
                 return nil
             }
             return state.desired > state.applied ? state.applied + min(maximumStep, state.desired - state.applied) :
@@ -182,9 +195,27 @@ final class CoalescedBrightnessWriter: Sendable {
                 if success { state.applied = value }
             }
         }
+        let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            guard !state.running else { return [] }
+            let pending = state.waiters
+            state.waiters.removeAll()
+            return pending
+        }
+        for continuation in waiters {
+            continuation.resume()
+        }
     }
     func waitUntilIdle() async {
-        while let worker = state.withLock({ $0.worker }) { await worker.value }
+        await withCheckedContinuation { continuation in
+            let resumeImmediately = state.withLock { state -> Bool in
+                if !state.running { return true }
+                state.waiters.append(continuation)
+                return false
+            }
+            if resumeImmediately {
+                continuation.resume()
+            }
+        }
     }
     func stop() { state.withLock { $0.stopped = true } }
 }

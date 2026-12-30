@@ -1,10 +1,26 @@
 import AppKit
 import Darwin
+import os
 
 /// CLI 诊断入口、运行期回执安全写入与开机项验收逻辑（与 AppDelegate 界面职责解耦）。
 enum RuntimeAcceptance {
+    private static let reportStatusLimiter = OSAllocatedUnfairLock(initialState: -Double.infinity)
+    static let reportStatusMinInterval: TimeInterval = 0.1
+
+    /// 对分布式通知触发的状态回执做节流，防止本机任意进程高频刷盘造成 DoS。
+    static func shouldHandleReportStatus(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        reportStatusLimiter.withLock { last in
+            guard now - last >= reportStatusMinInterval else { return false }
+            last = now
+            return true
+        }
+    }
+
     @MainActor
-    static func handleLaunchArguments(_ arguments: [String] = CommandLine.arguments) -> Bool {
+    static func handleLaunchArguments(
+        _ arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
         if arguments.contains("--keep-awake-status") {
             let manager = SwitchManager.shared
             let restored = manager.restoreKeepAwakePreference()
@@ -17,18 +33,24 @@ enum RuntimeAcceptance {
                let json = String(data: data, encoding: .utf8) { print(json) }
             return true
         }
-        if arguments.contains("--acceptance-brightness-following") || arguments.contains("--brightness-status") || arguments.contains("--acceptance-brightness-cycle") || arguments.contains("--acceptance-brightness-blackout") || arguments.contains("--acceptance-brightness-system-sync") || arguments.contains("--acceptance-brightness-restore") {
+        let acceptanceAllowed = AutomationPolicy.allowsAcceptanceMode(environment: environment)
+        let isBrightnessAcceptanceArg = arguments.contains("--acceptance-brightness-following")
+            || arguments.contains("--acceptance-brightness-cycle")
+            || arguments.contains("--acceptance-brightness-blackout")
+            || arguments.contains("--acceptance-brightness-system-sync")
+            || arguments.contains("--acceptance-brightness-restore")
+        if arguments.contains("--brightness-status") || (acceptanceAllowed && isBrightnessAcceptanceArg) {
             let app = NSApplication.shared
             app.setActivationPolicy(.prohibited)
             Task { @MainActor in
                 let result: [String: Any]
-                if let index = arguments.firstIndex(of: "--acceptance-brightness-restore"), index + 1 < arguments.count {
+                if acceptanceAllowed, let index = arguments.firstIndex(of: "--acceptance-brightness-restore"), index + 1 < arguments.count {
                     result = await BrightnessAcceptance.restore(from: arguments[index + 1])
-                } else if arguments.contains("--acceptance-brightness-following") {
+                } else if acceptanceAllowed && arguments.contains("--acceptance-brightness-following") {
                     result = await BrightnessAcceptance.runFollowing()
-                } else if arguments.contains("--acceptance-brightness-system-sync") {
+                } else if acceptanceAllowed && arguments.contains("--acceptance-brightness-system-sync") {
                     result = await BrightnessAcceptance.runSystemSync()
-                } else if arguments.contains("--acceptance-brightness-cycle") || arguments.contains("--acceptance-brightness-blackout") {
+                } else if acceptanceAllowed && (arguments.contains("--acceptance-brightness-cycle") || arguments.contains("--acceptance-brightness-blackout")) {
                     result = await BrightnessAcceptance.run(includeBlackout: arguments.contains("--acceptance-brightness-blackout"))
                 } else {
                     result = ["displays": BrightnessAcceptance.record(await SystemBrightnessHardware(recoverPower: false).discover())]
@@ -60,22 +82,57 @@ enum RuntimeAcceptance {
         return (dir as NSString).appendingPathComponent(file)
     }
 
-    /// 拒绝向符号链接路径写入状态回执，防止共享临时目录下的符号链接覆盖攻击。
+    /// 通过 `O_NOFOLLOW` + `0600` + `fstat` 校验消除符号链接 TOCTOU 与多用户权限泄露风险。
     @discardableResult
-    static func writeStatusJSON(_ json: [String: Any], to path: String) -> Bool {
+    static func writeSecureBytes(_ data: Data, to path: String, append: Bool = false) -> Bool {
+        let flags = O_WRONLY | O_CREAT | O_NOFOLLOW | (append ? O_APPEND : O_TRUNC)
+        let fd = path.withCString { cPath in
+            open(cPath, flags, mode_t(0o600))
+        }
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
         var st = stat()
-        if lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid() else {
             return false
         }
+        _ = fchmod(fd, mode_t(0o600))
+
+        return data.withUnsafeBytes { rawBuffer -> Bool in
+            guard let base = rawBuffer.baseAddress else { return true }
+            var writtenTotal = 0
+            while writtenTotal < rawBuffer.count {
+                let n = Darwin.write(fd, base.advanced(by: writtenTotal), rawBuffer.count - writtenTotal)
+                if n <= 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                writtenTotal += n
+            }
+            return true
+        }
+    }
+
+    /// 拒绝向符号链接或非当前用户所有的路径写入状态回执，文件权限严格限定为 `0600`。
+    @discardableResult
+    static func writeStatusJSON(_ json: [String: Any], to path: String) -> Bool {
         guard let data = try? JSONSerialization.data(withJSONObject: json, options: .sortedKeys) else {
             return false
         }
-        do {
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-            return true
-        } catch {
+        return writeSecureBytes(data, to: path, append: false)
+    }
+
+    /// 安全追加单行 JSONL 记录（全程 `O_NOFOLLOW` + `0600`）。
+    @discardableResult
+    static func appendJSONLine(_ json: [String: Any], to path: String, truncate: Bool = false) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: json, options: .sortedKeys) else {
             return false
         }
+        var lineData = data
+        lineData.append(0x0A)
+        return writeSecureBytes(lineData, to: path, append: !truncate)
     }
 
     /// peak 为 true 时返回进程生命周期内的物理内存峰值，便于定位是哪一步推高了峰值。

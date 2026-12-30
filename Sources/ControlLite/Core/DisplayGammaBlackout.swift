@@ -129,11 +129,18 @@ final class DisplayGammaBlackout: @unchecked Sendable {
         return state.withLock { state in body(&state) }
     }
 
-    private func persistSnapshot() {
+    private func persistSnapshot(replacing displayID: UInt32? = nil, with overrideSaved: Saved? = nil) {
         guard let defaults else { return }
-        let snapshot = withFastState { state -> [UInt32: Saved] in
+        var snapshot = withFastState { state -> [UInt32: Saved] in
             state.persistCount += 1
             return state.entries.mapValues(\.saved)
+        }
+        if let displayID {
+            if let overrideSaved {
+                snapshot[displayID] = overrideSaved
+            } else {
+                snapshot.removeValue(forKey: displayID)
+            }
         }
         defaults.set(try? JSONEncoder().encode(snapshot), forKey: Self.defaultsKey)
         defaults.synchronize()
@@ -168,24 +175,25 @@ final class DisplayGammaBlackout: @unchecked Sendable {
         guard !original.isBlack else { return false }
         let applied = original.scaled(by: Float(factor))
         let isInitialBackup = (previous == nil)
+        let candidateEntry = Entry(
+            saved: Saved(identity: identity, table: original, applied: applied, factor: factor),
+            recoveredFromDisk: false
+        )
 
-        withFastState {
-            $0.entries[id] = Entry(
-                saved: Saved(identity: identity, table: original, applied: applied, factor: factor),
-                recoveredFromDisk: false
-            )
-        }
-        // Persist ONLY when first backing up the original LUT for this display, never on 60Hz intermediate frames.
+        // 首次调暗前先持久化原始 LUT 备份以保障崩溃恢复；但内存 `entries[id]` 仅在硬件写入并校验成功后才提交。
         if isInitialBackup {
-            persistSnapshot()
+            persistSnapshot(replacing: id, with: candidateEntry.saved)
         }
 
         guard backend.write(id, table: applied), backend.read(id)?.matches(applied) == true else {
-            if backend.write(id, table: current), backend.read(id)?.matches(current) == true {
-                withFastState { $0.entries[id] = previous }
-                if isInitialBackup { persistSnapshot() }
+            _ = backend.write(id, table: current)
+            if isInitialBackup {
+                persistSnapshot()
             }
             return false
+        }
+        withFastState {
+            $0.entries[id] = candidateEntry
         }
         return true
     }
@@ -207,6 +215,8 @@ final class DisplayGammaBlackout: @unchecked Sendable {
     }
 
     func dimmingFactor(_ id: UInt32) -> Double {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         guard let entry = withFastState({ $0.entries[id] }) else { return 1 }
         guard entry.saved.identity == backend.identity(id),
               let current = backend.read(id) else { return 1 }

@@ -77,6 +77,7 @@ def main() -> int:
         stderr_path = temp_dir / "app-stderr.log"
         environment = os.environ.copy()
         environment.update(
+            AETHERSWITCH_ENABLE_ACCEPTANCE="1",
             AETHERSWITCH_ACCEPTANCE_LOG=str(log),
             AETHERSWITCH_ACCEPTANCE_POST_CLOSE_JSON=str(post_close_json),
             AETHERSWITCH_ACCEPTANCE_TABS=",".join(TABS),

@@ -69,6 +69,8 @@ final class NativePanelController: NSViewController {
     private var displayRowsSubscription: AnyCancellable?
     private var followExternalSubscription: AnyCancellable?
     private var powerSavingSubscription: AnyCancellable?
+    private var accessibilityDisplaySubscription: AnyCancellable?
+    private var isBuildingView = false
 
     private var updateButton: GlassGhostButton!
     private var aboutButton: GlassIconButton?
@@ -132,6 +134,11 @@ final class NativePanelController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
+        isBuildingView = true
+        defer {
+            isBuildingView = false
+            updatePreferredSize()
+        }
         let root = PanelRootStackView()
         root.onKeyEquivalent = { [weak self] event in
             self?.handleKeyEquivalent(event) ?? false
@@ -260,7 +267,7 @@ final class NativePanelController: NSViewController {
             }
             self.brightnessSection?.updateFollowExternalDisplays(enabled)
         }
-        brightness.refresh()
+        brightness.refreshIfStale()
 
         loginItems.refresh()
         loginItemSwitch.controlSize = .mini
@@ -434,6 +441,28 @@ final class NativePanelController: NSViewController {
             .sink { [weak self] active, condition in
                 self?.systemStripTile?.isPowerSavingSamplingActive = active || condition
             }
+        accessibilityDisplaySubscription = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.invalidateViewsForAccessibilityDisplayChange()
+                }
+            }
+    }
+
+    private func invalidateViewsForAccessibilityDisplayChange() {
+        guard isViewLoaded else { return }
+        func markSubtreeNeedsDisplay(_ view: NSView) {
+            if let card = view as? DashboardCardView {
+                card.releaseBackingImage(markNeedsDisplay: true)
+            } else {
+                view.needsDisplay = true
+            }
+            for child in view.subviews {
+                markSubtreeNeedsDisplay(child)
+            }
+        }
+        markSubtreeNeedsDisplay(view)
     }
 
     override func viewWillDisappear() {
@@ -705,7 +734,7 @@ final class NativePanelController: NSViewController {
     }
 
     private func updatePreferredSize() {
-        guard isViewLoaded else { return }
+        guard isViewLoaded, !isBuildingView else { return }
         view.layoutSubtreeIfNeeded()
         guard let root = view as? NSStackView else { return }
         // 伸缩空白只吸收剩余高度，不参与内容高度计算。
@@ -1025,7 +1054,7 @@ final class NativePanelController: NSViewController {
             return
         }
         state.refreshFull()
-        brightness.refresh()
+        brightness.refreshIfStale()
     }
 
     @objc private func adjustBrightness(_ sender: NSSlider) { brightness.setBrightness(sender.doubleValue) }
@@ -1063,6 +1092,20 @@ final class NativePanelController: NSViewController {
     @objc private func closeAbout() { state.showAbout = false }
 
     private func openLink(tag: Int) {
+        if tag == 3 {
+            if let sparkleLicense = Bundle.main.url(forResource: "Sparkle-LICENSE", withExtension: nil) {
+                NSWorkspace.shared.open(sparkleLicense)
+                return
+            }
+            if let statsLicense = Bundle.main.url(forResource: "Stats-MIT", withExtension: "txt") {
+                NSWorkspace.shared.open(statsLicense)
+                return
+            }
+            if let fallback = URL(string: "https://github.com/bcblr1993/AetherSwitch/blob/main/THIRD_PARTY_NOTICES.md") {
+                NSWorkspace.shared.open(fallback)
+            }
+            return
+        }
         let urls = ["https://aethernative.com", "https://github.com/bcblr1993/AetherSwitch", "https://github.com/bcblr1993/AetherSwitch/issues"]
         guard urls.indices.contains(tag), let url = URL(string: urls[tag]) else { return }
         NSWorkspace.shared.open(url)

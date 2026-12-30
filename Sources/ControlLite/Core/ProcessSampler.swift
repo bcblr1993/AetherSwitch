@@ -148,14 +148,28 @@ final class ProcessSampler {
     }
 
     func sample(_ requested: Mode, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Result {
-        let sameMode = requested == mode
+        let previousMode = mode
+        let sameMode = requested == previousMode
         mode = requested
         if sameMode, timestamp > 0, now - timestamp < 2 { return cached }
+        // 刚从概览切到 CPU 详情（间隔 < 50ms）时复用概览已算好的 CPU Top 进程，不覆写基线避免闪白 2 秒。
+        if requested == .cpu, previousMode == .overview, timestamp > 0, now - timestamp < 0.05, cachedOverview.cpu.available {
+            cached = cachedOverview.cpu
+            return cached
+        }
         let counters = counterCollector()
         guard !counters.isEmpty else { reset(); return Result() }
         pruneNameCache(keeping: counters)
         let startedByPID = Dictionary(counters.map { ($0.pid, $0.started) }, uniquingKeysWith: { _, new in new })
-        let pending = requested != .memory && (timestamp == 0 || now - timestamp < 0.05 || now - timestamp > 15)
+        let tooClose = requested != .memory && timestamp > 0 && now - timestamp < 0.05
+        if tooClose {
+            // 间隔过短时保留旧 `previous`/`timestamp` 基线，下一次采样即可直接出有效差分，而不必重头等 2 秒。
+            if sameMode {
+                return cached
+            }
+            return Result(items: [], available: false, pending: true)
+        }
+        let pending = requested != .memory && (timestamp == 0 || now - timestamp > 15)
         let elapsed = max(0.001, now - timestamp)
         let ranked = (pending ? [] : Self.rank(counters, previous: previous, elapsed: elapsed, mode: requested, nanosecondsPerTick: nanosecondsPerTick)).prefix(5)
         let items = ranked.map { item in

@@ -68,65 +68,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .sink { [weak self] _ in self?.showMenuBarSettings() }
             .store(in: &cancellables)
 
-        // 4. 注册系统级分布式通知，便于脚本与自动化唤起
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.aethernative.aetherswitch.togglePopover"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.togglePopover()
-            }
-        }
-
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.aethernative.aetherswitch.selectTab"),
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let tab = note.userInfo?["tab"] as? String
-            Task { @MainActor in
-                if let tab {
-                    AppState.shared.selectedTab = AppState.normalizedTab(tab)
-                }
-                AppState.shared.showAbout = false
-                if let self = self, self.popover?.isShown != true {
-                    self.togglePopover()
+        // 4. 分布式通知控制面默认关闭，防止沙盒进程抢占焦点、改写偏好或触发更新弹窗；仅显式启用自动化时注册。
+        if AutomationPolicy.allowsUIAutomation() {
+            DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name(AutomationPolicy.togglePopover),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.togglePopover()
                 }
             }
-        }
 
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.aethernative.aetherswitch.showAbout"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.showAboutAction()
-            }
-        }
-
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.aethernative.aetherswitch.setMenuBarStyle"),
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let raw = note.userInfo?["style"] as? String
-            Task { @MainActor in
-                if let raw, let style = MenuBarStyle(rawValue: raw) {
-                    AppState.shared.menuBarStyle = style
-                    self?.updateStatusItemWidth()
+            DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name(AutomationPolicy.selectTab),
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let tab = note.userInfo?["tab"] as? String
+                Task { @MainActor in
+                    if let tab {
+                        AppState.shared.selectedTab = AppState.normalizedTab(tab)
+                    }
+                    AppState.shared.showAbout = false
+                    if let self = self, self.popover?.isShown != true {
+                        self.togglePopover()
+                    }
                 }
             }
-        }
 
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.aethernative.aetherswitch.checkForUpdates"),
-            object: nil,
-            queue: .main
-        ) { _ in
-            Task { @MainActor in
-                UpdateManager.shared.checkForUpdates()
+            DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name(AutomationPolicy.showAbout),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.showAboutAction()
+                }
+            }
+
+            DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name(AutomationPolicy.setMenuBarStyle),
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let raw = note.userInfo?["style"] as? String
+                Task { @MainActor in
+                    if let raw, let style = MenuBarStyle(rawValue: raw) {
+                        AppState.shared.menuBarStyle = style
+                        self?.updateStatusItemWidth()
+                    }
+                }
+            }
+
+            DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name(AutomationPolicy.checkForUpdates),
+                object: nil,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    UpdateManager.shared.checkForUpdates()
+                }
             }
         }
 
@@ -152,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         for suffix in ["", ".\(getpid())"] {
             DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.aethernative.aetherswitch.reportStatus\(suffix)"), object: nil, queue: .main) { _ in
+                guard RuntimeAcceptance.shouldHandleReportStatus() else { return }
                 Task { @MainActor in
                     let state = AppState.shared
                     let json: [String: Any] = ["pid": getpid(), "popoverOpen": state.isPopoverOpen, "tab": state.selectedTab, "cpu": state.metrics.cpuUsage, "gpu": state.metrics.gpuUsage, "ramUsedGB": state.metrics.ramUsedGB, "timestamp": Date().timeIntervalSince1970]
@@ -161,11 +164,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
 
-        if CommandLine.arguments.contains("--acceptance-login-item-cycle") {
+        if AutomationPolicy.allowsAcceptanceMode() && CommandLine.arguments.contains("--acceptance-login-item-cycle") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 RuntimeAcceptance.runLoginItemAcceptance()
             }
-        } else if CommandLine.arguments.contains("--acceptance-cycle") {
+        } else if AutomationPolicy.allowsAcceptanceMode() && CommandLine.arguments.contains("--acceptance-cycle") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 if let initialTab = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_INITIAL_TAB"] {
                     AppState.shared.selectedTab = AppState.normalizedTab(initialTab)
@@ -217,9 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 "peakFootprintMB": RuntimeAcceptance.physicalFootprintMB(peak: true) ?? -1,
                 "timestamp": Date().timeIntervalSince1970
             ]
-            if let data = try? JSONSerialization.data(withJSONObject: summary, options: .sortedKeys) {
-                try? data.write(to: URL(fileURLWithPath: postClosePath), options: .atomic)
-            }
+            RuntimeAcceptance.writeStatusJSON(summary, to: postClosePath)
         }
     }
 
@@ -263,16 +264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             "menuBarSettingsShown": menuBarSettings?.window?.isVisible == true,
             "timestamp": Date().timeIntervalSince1970
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys),
-           let line = String(data: data, encoding: .utf8) {
-            let path = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_LOG"] ?? "/tmp/AetherSwitch-acceptance.jsonl"
-            if index == 0 { try? Data().write(to: URL(fileURLWithPath: path), options: .atomic) }
-            if let handle = FileHandle(forWritingAtPath: path) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: Data((line + "\n").utf8))
-            }
-        }
+        let path = ProcessInfo.processInfo.environment["AETHERSWITCH_ACCEPTANCE_LOG"] ?? "/tmp/AetherSwitch-acceptance.jsonl"
+        RuntimeAcceptance.appendJSONLine(record, to: path, truncate: index == 0)
         runAcceptanceCycle(at: index + 1)
     }
 
@@ -291,7 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 let displayName: String = if idx == 1 {
                     L10n.string("brightness.builtin_display")
                 } else {
-                    "\(L10n.string("brightness.external_display")) \(idx)"
+                    L10n.format("brightness.external_display_format", UInt32(idx))
                 }
                 let item = DisplayBrightnessItem(
                     id: CGDirectDisplayID(idx),
@@ -322,10 +315,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         BrightnessManager.shared.stopObservingSystemBrightness()
-        DisplayBacklightControl.shared.shutdownAndRestore()
+        // 先完成无 I2C 阻塞的 Gamma 曲线恢复与常亮断言释放，防止外屏 DDC 挂起导致退出被系统强杀而遗留全黑。
         DisplayGammaBlackout.shared.shutdownAndRestore()
-        // 退出时彻底释放常亮断言
         SwitchManager.shared.releaseKeepAwake()
+        // 在独立非协作线程上限时恢复外屏背光（最多等待 1.5 秒），避免异常显示器阻塞 macOS 注销或退出。
+        let backlightDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            DisplayBacklightControl.shared.shutdownAndRestore()
+            backlightDone.signal()
+        }
+        _ = backlightDone.wait(timeout: .now() + 1.5)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -436,9 +435,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 queue: nil
             ) { note in
                 guard let resizedWindow = note.object as? NSWindow else { return }
-                MainActor.assumeIsolated {
-                    guard resizedWindow.frame.height < 22 else { return }
-                    Self.applyMinimumMenuBarHeight(to: resizedWindow)
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        guard resizedWindow.frame.height < 22 else { return }
+                        Self.applyMinimumMenuBarHeight(to: resizedWindow)
+                    }
+                } else {
+                    Task { @MainActor in
+                        guard resizedWindow.frame.height < 22 else { return }
+                        Self.applyMinimumMenuBarHeight(to: resizedWindow)
+                    }
                 }
             }
         }
@@ -459,9 +465,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 queue: nil
             ) { note in
                 guard let resizedWindow = note.object as? NSWindow else { return }
-                MainActor.assumeIsolated {
-                    guard resizedWindow.frame.height < 22 else { return }
-                    Self.applyMinimumMenuBarHeight(to: resizedWindow)
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        guard resizedWindow.frame.height < 22 else { return }
+                        Self.applyMinimumMenuBarHeight(to: resizedWindow)
+                    }
+                } else {
+                    Task { @MainActor in
+                        guard resizedWindow.frame.height < 22 else { return }
+                        Self.applyMinimumMenuBarHeight(to: resizedWindow)
+                    }
                 }
             }
         }
@@ -514,7 +527,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             display.visible = visible
             display.preferences = preferences
             display.metrics = m
-            let width = display.requiredWidth(height: button.bounds.height)
+            let effectiveHeight = max(button.bounds.height, NSStatusBar.system.thickness)
+            let width = display.requiredWidth(height: effectiveHeight)
             if statusItem.length != width { statusItem.length = width }
             if display.superview == nil {
                 display.wantsLayer = true
@@ -523,7 +537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 button.addSubview(display)
             }
             menuBarStatusView = display
-            let frame = NSRect(x: 0, y: 0, width: width, height: button.bounds.height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: max(button.bounds.height, effectiveHeight))
             if display.frame != frame { display.frame = frame }
         case .compact:
             releaseMenuBarStatusView()
@@ -618,7 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             AppState.shared.isPopoverOpen = false
         } else {
             let popover = NSPopover()
-            popover.behavior = CommandLine.arguments.contains("--acceptance-cycle") ? .applicationDefined : .transient
+            popover.behavior = (AutomationPolicy.allowsAcceptanceMode() && CommandLine.arguments.contains("--acceptance-cycle")) ? .applicationDefined : .transient
             popover.animates = false
             popover.delegate = self
             self.popover = popover
