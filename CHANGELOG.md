@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-30 (Build 2026123001)
+
+### Security & Release Compliance
+- **收紧本机分布式通知 IPC、`/tmp` 回执写入与验收参数**：将 `togglePopover` / `selectTab` / `showAbout` / `setMenuBarStyle` / `checkForUpdates` 纳入 `AETHERSWITCH_AUTOMATION=1` 显式授权，防止第三方沙盒进程抢占焦点或改写偏好；所有 `--acceptance-*` CLI 参数增加 `AETHERSWITCH_ENABLE_ACCEPTANCE=1` 门禁；`reportStatus` 增加 100ms 速率限制，全部状态回执与 JSONL 日志改用 POSIX `O_NOFOLLOW` + `0600` 权限与属主校验，彻底消除符号链接 TOCTOU 与多用户泄露风险。
+- **DMG 内嵌应用离线公证装订与 CI 供应链加固**：`finalize_release.sh` 在装订 `AetherSwitch.app` 公证票据后重新封装、签名、公证并装订最终 DMG，确保离线或受限网络用户拖拽安装及 Sparkle 升级均可离线通过 Gatekeeper 校验；CI 工作流 `actions/checkout` 与 `actions/cache` 锁定至不可变 commit SHA。
+
+### Fixed
+- **消除主线程阻塞、协作线程池饥饿与折叠态句柄泄漏**：退出应用时优先完成无阻塞 Gamma 恢复与常亮释放，并在独立非协作队列上限时（1.5s）恢复外屏背光；系统唤醒重置基线改为非阻塞调度；将 DDC I2C、`CoalescedBrightnessWriter`、定时采样与 Finder/DarkMode 子进程移出 Swift Concurrency 协作线程池，消除 `Thread.sleep` 忙等；面板折叠及 `.iconOnly` 模式下立即回收 `AppleSMC`、`IOAccelerator`、`IOReport`、`DiskDetails`、`prevCpuInfo`、`ProcessSampler` 与历史缓冲。
+- **64 位网络计数、实时主接口切换与 DDC/CI 严格 VESA 兼容**：`NetworkMonitor` 升级为 `sysctl(NET_RT_IFLIST2)` 原生 64 位 `if_data64` 计数器避免高速网络 4 GiB 回绕丢数据，订阅 `SCDynamicStore` 通知实现切网/VPN 即时感知，扩展 `bridge*`/`ipsec*`/`vlan*`/`bond*`/`pdp_ip*` 接口支持并修正 IPv4/IPv6 地址优先级；`BrightnessDDCTransport` 重试自动兼容 VESA DDC/CI 1.1 含源地址校验和（`0x6E ^ 0x51`）并合并稳态重复 EDID 扫描、按规范截断 EDID 显示器名。
+- **亮度/Gamma 竞态、常亮守护与格式化修复**：修复分屏内建亮度快速往返拖动误触发外屏同步、`DisplayGammaBlackout` 无锁读与写入顺序竞态、`ReportChannels.deinit` 析构先 `dlclose` 顺序、`NSWindow.didResizeNotification` 线程假设；低电量常亮守护支持开启时即时拦截/释放，限时常亮改用单调时钟防 NTP 漂移，Finder 重启失败自动回滚偏好，AppIntents 执行同步更新预设状态；修正 `UInt64` 通电时长 `%llu` 格式化及缺失的 `brightness.external_display` 键。
+
+### Changed
+- **UI、无障碍与交互打磨**：菜单栏外观设置窗口在非 `Stats 状态栏` 样式下展示内联提示与一键切换按钮，并补齐 `spacing`/`font` 无障碍标签；`GlassPillSegmentedControl` 支持键盘焦点环、方向键切换与底层段宽同步；面板与状态栏实时响应系统“降低透明度 / 增强对比度”变更；访达开关新增可见重启标识与 tooltip；修复 CPU 中心双轨重叠；「关于」页新增开源许可声明入口；Sparkle 点击“稍后提醒”后保留升级提示徽章；优化 `loadView()` 初始布局、弹窗打开 DDC 发现节流与 `< 50ms` 进程切页基线保留。
+
+### Tests
+- 新增 `AuditFixRegressionTests`（10 项回归用例），全量 **286 项测试** Swift 6 零警告 100% 通过。
+
 ## [2.1.0] - 2026-12-10 (Build 2026121001)
 
 ### Changed
