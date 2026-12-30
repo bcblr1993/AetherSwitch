@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-30 (Build 2026123002)
+
+### Added
+- **「合盖时保持唤醒」模式（原生 `SMAppService.daemon` 特权助手）**：在「保持常亮」选项菜单及 VoiceOver 自定义操作中新增「合盖时保持唤醒」选项（通过 IOKit `AppleClamshellState` 自动仅对 MacBook 显示），支持不外接显示器或电池模式下合盖继续运行下载、构建与后台服务。
+- **一次授权、免密码切换与防过热安全恢复**：内置纯 Swift 6 轻量特权守护进程 `AetherSwitchPowerHelper`（149 KB，按需由 `launchd` 拉起，空闲 15 秒自动回收至 0 MB 驻留），采用基于自身签名的动态 Team ID 双向 XPC `setCodeSigningRequirement` 校验；与限时常亮到期、低电量（≤ 20%）自动释放全面联动，并通过 XPC 断连监听、`DispatchSource.makeProcessSource(.exit)` 与 `SIGTERM` 守护，确保应用退出或异常崩溃时均自动恢复 `pmset -a disablesleep 0`。
+- **卡片状态提示、审批引导与快捷指令支持**：「保持常亮」卡片副标题支持合盖运行中、合盖倒计时及待审批状态展示；首次开启自动注册助手并在需要审批时提供「系统设置 → 登录项与扩展」一键跳转入口，回到前台自动检测并激活；`EnableKeepAwakeIntent` 同步新增可选参数 `Keep Awake When Lid Closed`。
+
+### Tests
+- 新增 `LidCloseKeepAwakeTests`（8 项用例，覆盖动态代码签名校验、会话引用计数与崩溃自恢复、定时/低电量/退出联动、审批流、台式机隔离、双语 253pt 不截断与 AppIntents），全量 **294 项测试** Swift 6 零警告 100% 通过。
+
 ## [2.1.1] - 2026-12-30 (Build 2026123001)
 
 ### Security & Release Compliance
