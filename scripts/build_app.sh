@@ -278,7 +278,8 @@ HELPER_BIN="$APP_BUNDLE/Contents/Library/HelperTools/${HELPER_NAME}"
 HELPER_PLIST="$APP_BUNDLE/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist"
 test -x "$HELPER_BIN" || { echo "Power helper binary is missing: $HELPER_BIN"; exit 1; }
 plutil -lint "$HELPER_PLIST" >/dev/null || { echo "Power helper LaunchDaemon plist is invalid: $HELPER_PLIST"; exit 1; }
-codesign -dv "$HELPER_BIN" 2>&1 | grep -Fq "Identifier=${HELPER_LABEL}" || { echo "Power helper binary identifier mismatch"; exit 1; }
+HELPER_SIGN_INFO="$(codesign -dv "$HELPER_BIN" 2>&1)"
+[[ "$HELPER_SIGN_INFO" == *"Identifier=${HELPER_LABEL}"* ]] || { echo "Power helper binary identifier mismatch"; exit 1; }
 otool -l "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | grep -q "@executable_path/../Frameworks" || { echo "Executable has no rpath to Contents/Frameworks"; exit 1; }
 KEYCHAIN_PUBLIC_KEY="$("$SPARKLE_DIR/bin/generate_keys" --account AetherSwitch -p 2>/dev/null || true)"
 [ "$KEYCHAIN_PUBLIC_KEY" = "$SPARKLE_PUBLIC_ED_KEY" ] || { echo "SUPublicEDKey does not match the AetherSwitch signing key in the keychain"; exit 1; }
