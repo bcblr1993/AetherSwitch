@@ -335,9 +335,6 @@ actor SystemBrightnessHardware: BrightnessHardware {
     func discover() async -> [BrightnessDisplay] {
         let previousTargets = targets
         targets.removeAll()
-        let online = onlineIDs()
-        let recovering = previousTargets.keys.filter { power.hasRecovery($0) }
-        let ids = Array(Set(online + recovering)).sorted { CGDisplayIsBuiltin($0) > CGDisplayIsBuiltin($1) }
         let transport = self.transport
         let power = self.power
         let blackout = self.blackout
@@ -345,6 +342,9 @@ actor SystemBrightnessHardware: BrightnessHardware {
         let recoverPower = self.recoverPower
         let previousExternal = self.lastExternal
         let runtimes = self.runtimes
+        let online = onlineIDs()
+        let recovering = previousTargets.keys.filter { power.hasRecovery($0) }
+        let ids = Array(Set(online + recovering)).sorted { CGDisplayIsBuiltin($0) > CGDisplayIsBuiltin($1) }
         let discovered = await runBlockingIO { () -> (displays: [BrightnessDisplay], targets: [UInt32: Target], external: [UInt32: BrightnessDisplay]) in
             blackout.reconcile(online: online, preserving: Set(recovering))
             let endpoints = transport.endpoints()
