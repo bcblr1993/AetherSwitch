@@ -154,7 +154,12 @@ final class Stage2CoreTests: XCTestCase {
             expiresAt: clock.now().addingTimeInterval(1800),
             lowBatteryAutoRelease: true,
             lowBatteryThreshold: 20,
-            lastReleaseReason: nil
+            lastReleaseReason: nil,
+            allowLidClose: false,
+            isLidCloseSleepDisabled: false,
+            supportsLidClose: status.supportsLidClose,
+            lidCloseHelperStatus: status.lidCloseHelperStatus,
+            lidCloseError: nil
         ))
         XCTAssertEqual(observedStatuses.withLock { $0.last }, status)
         XCTAssertTrue(manager.getCurrentStates().isKeepAwakeActive)

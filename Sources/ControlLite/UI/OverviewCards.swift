@@ -626,10 +626,13 @@ final class DashboardSwitchView: DashboardCardView {
     var onToggleCard: (() -> Void)?
     var keepAwakeDuration: KeepAwakePreset = .indefinite { didSet { guard oldValue != keepAwakeDuration else { return }; needsDisplay = true } }
     var keepAwakeAutoReleaseLowBattery: Bool = false
+    var keepAwakeAllowLidClose: Bool = false { didSet { guard oldValue != keepAwakeAllowLidClose else { return }; needsDisplay = true } }
     var keepAwakeStatus = KeepAwakeStatus() { didSet { guard oldValue != keepAwakeStatus else { return }; needsDisplay = true } }
     var keepAwakeNowProvider: () -> Date = Date.init
     var onSelectKeepAwakeDuration: ((KeepAwakePreset) -> Void)?
     var onToggleKeepAwakeAutoRelease: ((Bool) -> Void)?
+    var onToggleKeepAwakeAllowLidClose: ((Bool) -> Void)?
+    var onOpenLidCloseHelperSettings: (() -> Void)?
 
     var active = false {
         didSet {
@@ -731,6 +734,28 @@ final class DashboardSwitchView: DashboardCardView {
         autoReleaseItem.target = self
         autoReleaseItem.state = keepAwakeAutoReleaseLowBattery ? .on : .off
         menu.addItem(autoReleaseItem)
+
+        if keepAwakeStatus.supportsLidClose {
+            let lidCloseItem = NSMenuItem(
+                title: L10n.string("keep_awake.allow_lid_close"),
+                action: #selector(toggleAllowLidCloseItem(_:)),
+                keyEquivalent: ""
+            )
+            lidCloseItem.target = self
+            lidCloseItem.state = keepAwakeAllowLidClose ? .on : .off
+            lidCloseItem.isEnabled = keepAwakeStatus.lidCloseHelperStatus != .unavailable
+            menu.addItem(lidCloseItem)
+
+            if keepAwakeAllowLidClose && keepAwakeStatus.lidCloseHelperStatus == .requiresApproval {
+                let approveItem = NSMenuItem(
+                    title: L10n.string("keep_awake.open_helper_settings"),
+                    action: #selector(openLidCloseSettingsItem(_:)),
+                    keyEquivalent: ""
+                )
+                approveItem.target = self
+                menu.addItem(approveItem)
+            }
+        }
         return menu
     }
 
@@ -748,6 +773,15 @@ final class DashboardSwitchView: DashboardCardView {
     @objc private func toggleAutoReleaseItem(_ sender: NSMenuItem) {
         keepAwakeAutoReleaseLowBattery.toggle()
         onToggleKeepAwakeAutoRelease?(keepAwakeAutoReleaseLowBattery)
+    }
+
+    @objc private func toggleAllowLidCloseItem(_ sender: NSMenuItem) {
+        keepAwakeAllowLidClose.toggle()
+        onToggleKeepAwakeAllowLidClose?(keepAwakeAllowLidClose)
+    }
+
+    @objc private func openLidCloseSettingsItem(_ sender: NSMenuItem) {
+        onOpenLidCloseHelperSettings?()
     }
 
     override func isAccessibilityElement() -> Bool { true }
@@ -782,6 +816,16 @@ final class DashboardSwitchView: DashboardCardView {
                 return true
             }
         )
+        if keepAwakeStatus.supportsLidClose {
+            actions.append(
+                NSAccessibilityCustomAction(name: L10n.string("keep_awake.allow_lid_close")) { [weak self] in
+                    guard let self else { return false }
+                    self.keepAwakeAllowLidClose.toggle()
+                    self.onToggleKeepAwakeAllowLidClose?(self.keepAwakeAllowLidClose)
+                    return true
+                }
+            )
+        }
         return actions
     }
 
@@ -791,6 +835,16 @@ final class DashboardSwitchView: DashboardCardView {
             return active ? L10n.string(keys.on) : L10n.string(keys.off)
         }
         if active {
+            if keepAwakeStatus.isLidCloseSleepDisabled {
+                if let expiresAt = keepAwakeStatus.expiresAt {
+                    let remaining = max(0, Int(ceil(expiresAt.timeIntervalSince(keepAwakeNowProvider()))))
+                    return L10n.format("keep_awake.active_lid_remaining_format", Self.formatCountdown(remaining))
+                }
+                return L10n.string("keep_awake.active_lid")
+            }
+            if keepAwakeStatus.allowLidClose && keepAwakeStatus.lidCloseHelperStatus == .requiresApproval {
+                return L10n.string("keep_awake.active_lid_pending_approval")
+            }
             if let expiresAt = keepAwakeStatus.expiresAt {
                 let remaining = max(0, Int(ceil(expiresAt.timeIntervalSince(keepAwakeNowProvider()))))
                 return L10n.format("keep_awake.active_remaining_format", Self.formatCountdown(remaining))

@@ -312,7 +312,11 @@ final class Stage2UIAccessibilityAndL10nTests: XCTestCase {
         let keepAwakeCard = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? DashboardSwitchView }.first)
         let menu = try XCTUnwrap(keepAwakeCard.makeKeepAwakeOptionsMenu())
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        XCTAssertEqual(titles, ["无限期", "30 分钟", "1 小时", "2 小时", "低电量（≤ 20%）自动释放"])
+        var expectedZhTitles = ["无限期", "30 分钟", "1 小时", "2 小时", "低电量（≤ 20%）自动释放"]
+        if state.keepAwakeStatus.supportsLidClose {
+            expectedZhTitles.append("合盖时保持唤醒")
+        }
+        XCTAssertEqual(titles, expectedZhTitles)
 
         // Select 1 hour option
         let oneHourItem = try XCTUnwrap(menu.items.first { $0.title == "1 小时" })
@@ -338,7 +342,11 @@ final class Stage2UIAccessibilityAndL10nTests: XCTestCase {
         L10n.overrideLanguageForTesting = "en"
         let enMenu = try XCTUnwrap(keepAwakeCard.makeKeepAwakeOptionsMenu())
         let enTitles = enMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        XCTAssertEqual(enTitles, ["Indefinitely", "30 Minutes", "1 Hour", "2 Hours", "Auto-release on low battery (≤ 20%)"])
+        var expectedEnTitles = ["Indefinitely", "30 Minutes", "1 Hour", "2 Hours", "Auto-release on low battery (≤ 20%)"]
+        if state.keepAwakeStatus.supportsLidClose {
+            expectedEnTitles.append("Keep awake when lid is closed")
+        }
+        XCTAssertEqual(enTitles, expectedEnTitles)
 
         // Height budget remains <= 800pt across all tabs in both languages
         for lang in ["zh-Hans", "en"] {

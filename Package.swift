@@ -11,6 +11,10 @@ let package = Package(
         .executable(
             name: "ControlLite",
             targets: ["ControlLite"]
+        ),
+        .executable(
+            name: "AetherSwitchPowerHelper",
+            targets: ["AetherSwitchPowerHelper"]
         )
     ],
     dependencies: [
@@ -18,9 +22,28 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.6")
     ],
     targets: [
+        .target(
+            name: "AetherSwitchPowerShared",
+            path: "Sources/AetherSwitchPowerShared",
+            linkerSettings: [
+                .linkedFramework("Security")
+            ]
+        ),
+        .executableTarget(
+            name: "AetherSwitchPowerHelper",
+            dependencies: ["AetherSwitchPowerShared"],
+            path: "Sources/AetherSwitchPowerHelper",
+            linkerSettings: [
+                .linkedFramework("IOKit"),
+                .linkedFramework("Security")
+            ]
+        ),
         .executableTarget(
             name: "ControlLite",
-            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
+            dependencies: [
+                .product(name: "Sparkle", package: "Sparkle"),
+                "AetherSwitchPowerShared"
+            ],
             path: "Sources/ControlLite",
             resources: [
                 .process("Resources")
@@ -34,7 +57,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ControlLiteTests",
-            dependencies: ["ControlLite"],
+            dependencies: ["ControlLite", "AetherSwitchPowerShared"],
             path: "Tests/ControlLiteTests"
         )
     ]

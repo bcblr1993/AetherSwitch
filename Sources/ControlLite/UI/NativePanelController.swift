@@ -60,7 +60,9 @@ final class NativePanelController: NSViewController {
     private var pendingSubscription: AnyCancellable?
     private var keepAwakeDurationSubscription: AnyCancellable?
     private var keepAwakeLowBatterySubscription: AnyCancellable?
+    private var keepAwakeAllowLidCloseSubscription: AnyCancellable?
     private var keepAwakeStatusSubscription: AnyCancellable?
+    private var lidCloseApprovalSubscription: AnyCancellable?
     private var updateSubscription: AnyCancellable?
     private var menuBarSubscription: AnyCancellable?
     private var loginItemSubscription: AnyCancellable?
@@ -331,6 +333,19 @@ final class NativePanelController: NSViewController {
             self.updatePreferredSize()
         }
 
+        let lidCloseApprovalButton = footerButton(
+            L10n.string("keep_awake.open_helper_settings_button"),
+            symbol: "gearshape",
+            action: #selector(openLidCloseHelperSettings)
+        )
+        lidCloseApprovalButton.isHidden = !state.lidCloseRequiresApproval
+        root.addArrangedSubview(lidCloseApprovalButton)
+        lidCloseApprovalSubscription = state.$lidCloseRequiresApproval.sink { [weak self] requiresApproval in
+            lidCloseApprovalButton.isHidden = !requiresApproval
+            guard let self, self.isViewLoaded else { return }
+            self.updatePreferredSize()
+        }
+
         view = root
         root.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -423,6 +438,9 @@ final class NativePanelController: NSViewController {
         }
         keepAwakeLowBatterySubscription = state.$keepAwakeAutoReleaseOnLowBattery.sink { [weak self] enabled in
             self?.switchTiles.first?.keepAwakeAutoReleaseLowBattery = enabled
+        }
+        keepAwakeAllowLidCloseSubscription = state.$keepAwakeAllowLidClose.sink { [weak self] enabled in
+            self?.switchTiles.first?.keepAwakeAllowLidClose = enabled
         }
         keepAwakeStatusSubscription = state.$keepAwakeStatus.sink { [weak self] status in
             self?.switchTiles.first?.keepAwakeStatus = status
@@ -710,12 +728,19 @@ final class NativePanelController: NSViewController {
             if index == 0 {
                 tile.keepAwakeDuration = state.keepAwakeDuration
                 tile.keepAwakeAutoReleaseLowBattery = state.keepAwakeAutoReleaseOnLowBattery
+                tile.keepAwakeAllowLidClose = state.keepAwakeAllowLidClose
                 tile.keepAwakeStatus = state.keepAwakeStatus
                 tile.onSelectKeepAwakeDuration = { [weak self] duration in
                     self?.state.selectKeepAwakeDuration(duration)
                 }
                 tile.onToggleKeepAwakeAutoRelease = { [weak self] enabled in
                     self?.state.setKeepAwakeAutoReleaseOnLowBattery(enabled)
+                }
+                tile.onToggleKeepAwakeAllowLidClose = { [weak self] enabled in
+                    self?.state.setKeepAwakeAllowLidClose(enabled)
+                }
+                tile.onOpenLidCloseHelperSettings = { [weak self] in
+                    self?.state.openLidCloseHelperApprovalSettings()
                 }
             }
             let control = tile.control
@@ -1061,6 +1086,7 @@ final class NativePanelController: NSViewController {
     @objc private func toggleBacklight(_ sender: NSButton) { brightness.setBacklightOffAtZero(sender.state == .on) }
     @objc private func toggleLoginItem(_ sender: NSSwitch) { loginItems.setEnabled(sender.state == .on) }
     @objc private func openLoginItemSettings() { loginItems.openSystemSettings() }
+    @objc private func openLidCloseHelperSettings() { state.openLidCloseHelperApprovalSettings() }
 
     @objc private func toggleMenuBarMetric(_ sender: NSSwitch) {
         guard let metric = menuBarMetric else { return }

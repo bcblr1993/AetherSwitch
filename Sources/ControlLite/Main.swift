@@ -753,7 +753,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         UpdateManager.shared.automaticallyChecks.toggle()
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { LoginItemManager.shared.refresh() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        LoginItemManager.shared.refresh()
+        if AppState.shared.keepAwakeAllowLidClose && AppState.shared.keepAwakeStatus.lidCloseHelperStatus == .requiresApproval {
+            AppState.shared.refreshLidCloseHelperStatus()
+        }
+    }
 
     @objc private func toggleLoginItemAction() {
         let manager = LoginItemManager.shared

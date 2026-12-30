@@ -178,6 +178,9 @@ public final class AppState: ObservableObject {
             guard !isInitializing, oldValue != isPopoverOpen else { return }
             refreshPowerSavingState(forceAdjustTimer: true)
             if isPopoverOpen {
+                if keepAwakeAllowLidClose && keepAwakeStatus.lidCloseHelperStatus == .requiresApproval {
+                    refreshLidCloseHelperStatus()
+                }
                 refreshFull()
             } else {
                 monitor.releaseExpandedResources(keepingVisible: SamplingPlan.visible(style: menuBarStyle, metrics: menuBarMetrics))
@@ -199,8 +202,15 @@ public final class AppState: ObservableObject {
             defaults.set(keepAwakeAutoReleaseOnLowBattery, forKey: KeepAwakePreset.autoReleaseDefaultsKey)
         }
     }
+    @Published public var keepAwakeAllowLidClose: Bool {
+        didSet {
+            guard !isInitializing, oldValue != keepAwakeAllowLidClose else { return }
+            defaults.set(keepAwakeAllowLidClose, forKey: SwitchManager.keepAwakeAllowLidClosePreferenceKey)
+        }
+    }
+    @Published public private(set) var lidCloseRequiresApproval: Bool = false
     @Published public private(set) var keepAwakeStatus = KeepAwakeStatus()
-    /// 测试或外部可覆盖的常亮配置钩子；为 `nil` 时直接接通 `SwitchManager.setKeepAwake(_:duration:lowBatteryAutoRelease:)`。
+    /// 测试或外部可覆盖的常亮配置钩子；为 `nil` 时直接接通 `SwitchManager.setKeepAwake(_:duration:lowBatteryAutoRelease:allowLidClose:)`。
     public var onKeepAwakeConfigure: ((_ active: Bool, _ duration: KeepAwakePreset, _ autoReleaseLowBattery: Bool) -> Bool)?
 
     // MARK: - 分屏幕独立亮度 & 外屏自动亮度跟随状态
@@ -307,6 +317,7 @@ public final class AppState: ObservableObject {
         self.backgroundInterval = [1.0, 2.0, 5.0, 10.0].contains(savedInterval) ? savedInterval : 5.0
         self.keepAwakeDuration = KeepAwakePreset(rawValue: defaults.integer(forKey: KeepAwakePreset.defaultsKey)) ?? .indefinite
         self.keepAwakeAutoReleaseOnLowBattery = (defaults.object(forKey: KeepAwakePreset.autoReleaseDefaultsKey) as? Bool) ?? true
+        self.keepAwakeAllowLidClose = (defaults.object(forKey: SwitchManager.keepAwakeAllowLidClosePreferenceKey) as? Bool) ?? false
         self.followExternalDisplays = (defaults.object(forKey: BrightnessManager.followExternalDisplaysKey) as? Bool) ?? true
         self.isInitializing = false
 
@@ -332,12 +343,14 @@ public final class AppState: ObservableObject {
                     guard let self else { return }
                     self.keepAwakeStatus = status
                     self.switches.isKeepAwakeActive = status.isActive
+                    self.applyLidCloseFeedback(from: status, updateError: status.lidCloseError != nil || self.lidCloseRequiresApproval)
                 }
             }
         }
 
         guard startMonitoring else {
             self.keepAwakeStatus = switchMgr.getKeepAwakeStatus()
+            self.lidCloseRequiresApproval = self.keepAwakeStatus.allowLidClose && self.keepAwakeStatus.lidCloseHelperStatus == .requiresApproval
             return
         }
 
@@ -521,51 +534,164 @@ public final class AppState: ObservableObject {
         keepAwakeStatus = updatedKeepAwake
         keepAwakeDuration = KeepAwakePreset(coreDuration: updatedKeepAwake.duration)
         keepAwakeAutoReleaseOnLowBattery = updatedKeepAwake.lowBatteryAutoRelease
+        keepAwakeAllowLidClose = updatedKeepAwake.allowLidClose
+        applyLidCloseFeedback(from: updatedKeepAwake, updateError: true)
     }
 
     // MARK: - 快捷开关触发
 
+    private static func errorMessage(for lidCloseError: LidCloseSleepError) -> String {
+        switch lidCloseError {
+        case .unsupported:
+            return L10n.string("error.lid_close_unsupported")
+        case .unavailable:
+            return L10n.string("error.lid_close_unavailable")
+        case .requiresApproval:
+            return L10n.string("error.lid_close_requires_approval")
+        case .registrationFailed, .connectionFailed, .executionFailed:
+            return L10n.string("error.lid_close_failed")
+        }
+    }
+
+    private func applyLidCloseFeedback(from status: KeepAwakeStatus, updateError: Bool) {
+        let needsApproval = status.allowLidClose && (status.lidCloseHelperStatus == .requiresApproval || status.lidCloseError == .requiresApproval)
+        lidCloseRequiresApproval = needsApproval
+        guard updateError else { return }
+        if let err = status.lidCloseError {
+            switchError = Self.errorMessage(for: err)
+        } else if !needsApproval {
+            let knownLidErrors: Set<String> = [
+                L10n.string("error.lid_close_unsupported"),
+                L10n.string("error.lid_close_unavailable"),
+                L10n.string("error.lid_close_requires_approval"),
+                L10n.string("error.lid_close_failed")
+            ]
+            if let current = switchError, knownLidErrors.contains(current) {
+                switchError = nil
+            }
+        }
+    }
+
+    private var shouldRunKeepAwakeOffMainThread: Bool {
+        onKeepAwakeConfigure == nil
+            && (keepAwakeAllowLidClose || keepAwakeStatus.isLidCloseSleepDisabled)
+            && keepAwakeStatus.supportsLidClose
+    }
+
     public func toggleKeepAwake() {
+        guard !pendingSwitches.contains(0) else { return }
         switchError = nil
         switchRevision &+= 1
         let expected = !switches.isKeepAwakeActive
-        let active: Bool
         if let onKeepAwakeConfigure {
-            active = onKeepAwakeConfigure(expected, keepAwakeDuration, keepAwakeAutoReleaseOnLowBattery)
-        } else {
-            let coreExpected = !switchMgr.isKeepAwakeActive()
-            active = switchMgr.setKeepAwake(
-                coreExpected,
-                duration: keepAwakeDuration.coreDuration,
-                lowBatteryAutoRelease: keepAwakeAutoReleaseOnLowBattery
-            )
-            self.keepAwakeStatus = switchMgr.getKeepAwakeStatus()
+            let active = onKeepAwakeConfigure(expected, keepAwakeDuration, keepAwakeAutoReleaseOnLowBattery)
             self.switches.isKeepAwakeActive = active
-            if active != coreExpected { switchError = L10n.string("error.keep_awake_toggle") }
+            if active != expected { switchError = L10n.string("error.keep_awake_toggle") }
             return
         }
+        let duration = keepAwakeDuration.coreDuration
+        let lowBattery = keepAwakeAutoReleaseOnLowBattery
+        let allowLidClose = keepAwakeAllowLidClose
+        let manager = switchMgr
+        if shouldRunKeepAwakeOffMainThread {
+            pendingSwitches.insert(0)
+            Task {
+                let (coreExpected, active, status): (Bool, Bool, KeepAwakeStatus) = await withCheckedContinuation { continuation in
+                    Self.switchExecutionQueue.async {
+                        let target = !manager.isKeepAwakeActive()
+                        let result = manager.setKeepAwake(
+                            target,
+                            duration: duration,
+                            lowBatteryAutoRelease: lowBattery,
+                            allowLidClose: allowLidClose
+                        )
+                        continuation.resume(returning: (target, result, manager.getKeepAwakeStatus()))
+                    }
+                }
+                self.keepAwakeStatus = status
+                self.switches.isKeepAwakeActive = active
+                self.switchRevision &+= 1
+                self.pendingSwitches.remove(0)
+                if active != coreExpected {
+                    self.switchError = L10n.string("error.keep_awake_toggle")
+                } else {
+                    self.applyLidCloseFeedback(from: status, updateError: true)
+                }
+            }
+            return
+        }
+        let coreExpected = !manager.isKeepAwakeActive()
+        let active = manager.setKeepAwake(
+            coreExpected,
+            duration: duration,
+            lowBatteryAutoRelease: lowBattery,
+            allowLidClose: allowLidClose
+        )
+        let status = manager.getKeepAwakeStatus()
+        self.keepAwakeStatus = status
         self.switches.isKeepAwakeActive = active
-        if active != expected { switchError = L10n.string("error.keep_awake_toggle") }
+        if active != coreExpected {
+            switchError = L10n.string("error.keep_awake_toggle")
+        } else {
+            applyLidCloseFeedback(from: status, updateError: true)
+        }
     }
 
     public func selectKeepAwakeDuration(_ duration: KeepAwakePreset, activateIfNeeded: Bool = true) {
         keepAwakeDuration = duration
         guard activateIfNeeded || switches.isKeepAwakeActive else { return }
+        guard !pendingSwitches.contains(0) else { return }
         switchError = nil
         switchRevision &+= 1
         if let onKeepAwakeConfigure {
             let active = onKeepAwakeConfigure(true, duration, keepAwakeAutoReleaseOnLowBattery)
             self.switches.isKeepAwakeActive = active
             if !active { switchError = L10n.string("error.keep_awake_toggle") }
+            return
+        }
+        let coreDuration = duration.coreDuration
+        let lowBattery = keepAwakeAutoReleaseOnLowBattery
+        let allowLidClose = keepAwakeAllowLidClose
+        let manager = switchMgr
+        if shouldRunKeepAwakeOffMainThread {
+            pendingSwitches.insert(0)
+            Task {
+                let (active, status): (Bool, KeepAwakeStatus) = await withCheckedContinuation { continuation in
+                    Self.switchExecutionQueue.async {
+                        let result = manager.setKeepAwake(
+                            true,
+                            duration: coreDuration,
+                            lowBatteryAutoRelease: lowBattery,
+                            allowLidClose: allowLidClose
+                        )
+                        continuation.resume(returning: (result, manager.getKeepAwakeStatus()))
+                    }
+                }
+                self.keepAwakeStatus = status
+                self.switches.isKeepAwakeActive = active
+                self.switchRevision &+= 1
+                self.pendingSwitches.remove(0)
+                if !active {
+                    self.switchError = L10n.string("error.keep_awake_toggle")
+                } else {
+                    self.applyLidCloseFeedback(from: status, updateError: true)
+                }
+            }
+            return
+        }
+        let active = manager.setKeepAwake(
+            true,
+            duration: coreDuration,
+            lowBatteryAutoRelease: lowBattery,
+            allowLidClose: allowLidClose
+        )
+        let status = manager.getKeepAwakeStatus()
+        self.keepAwakeStatus = status
+        self.switches.isKeepAwakeActive = active
+        if !active {
+            switchError = L10n.string("error.keep_awake_toggle")
         } else {
-            let active = switchMgr.setKeepAwake(
-                true,
-                duration: duration.coreDuration,
-                lowBatteryAutoRelease: keepAwakeAutoReleaseOnLowBattery
-            )
-            self.keepAwakeStatus = switchMgr.getKeepAwakeStatus()
-            self.switches.isKeepAwakeActive = active
-            if !active { switchError = L10n.string("error.keep_awake_toggle") }
+            applyLidCloseFeedback(from: status, updateError: true)
         }
     }
 
@@ -588,7 +714,49 @@ public final class AppState: ObservableObject {
             let updatedStatus = switchMgr.getKeepAwakeStatus()
             self.keepAwakeStatus = updatedStatus
             self.switches.isKeepAwakeActive = updatedStatus.isActive
+            applyLidCloseFeedback(from: updatedStatus, updateError: false)
         }
+    }
+
+    public func setKeepAwakeAllowLidClose(_ enabled: Bool) {
+        keepAwakeAllowLidClose = enabled
+        guard onKeepAwakeConfigure == nil else { return }
+        guard !pendingSwitches.contains(0) else { return }
+        switchError = nil
+        switchRevision &+= 1
+        pendingSwitches.insert(0)
+        let manager = switchMgr
+        Task {
+            let status: KeepAwakeStatus = await withCheckedContinuation { continuation in
+                Self.switchExecutionQueue.async {
+                    continuation.resume(returning: manager.updateKeepAwakeAllowLidClose(enabled))
+                }
+            }
+            self.keepAwakeStatus = status
+            self.switches.isKeepAwakeActive = status.isActive
+            self.switchRevision &+= 1
+            self.pendingSwitches.remove(0)
+            self.applyLidCloseFeedback(from: status, updateError: true)
+        }
+    }
+
+    public func refreshLidCloseHelperStatus() {
+        guard onKeepAwakeConfigure == nil else { return }
+        let manager = switchMgr
+        Task {
+            let status: KeepAwakeStatus = await withCheckedContinuation { continuation in
+                Self.switchExecutionQueue.async {
+                    continuation.resume(returning: manager.refreshLidCloseHelperStatus())
+                }
+            }
+            self.keepAwakeStatus = status
+            self.switches.isKeepAwakeActive = status.isActive
+            self.applyLidCloseFeedback(from: status, updateError: true)
+        }
+    }
+
+    public func openLidCloseHelperApprovalSettings() {
+        switchMgr.openLidCloseHelperApprovalSettings()
     }
 
     public func toggleHideDesktop() {

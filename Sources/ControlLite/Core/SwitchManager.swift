@@ -26,6 +26,11 @@ public struct KeepAwakeStatus: Equatable, Sendable {
     public var lowBatteryAutoRelease: Bool
     public var lowBatteryThreshold: Int
     public var lastReleaseReason: KeepAwakeReleaseReason?
+    public var allowLidClose: Bool
+    public var isLidCloseSleepDisabled: Bool
+    public var supportsLidClose: Bool
+    public var lidCloseHelperStatus: LidCloseHelperStatus
+    public var lidCloseError: LidCloseSleepError?
 
     public init(
         isActive: Bool = false,
@@ -33,7 +38,12 @@ public struct KeepAwakeStatus: Equatable, Sendable {
         expiresAt: Date? = nil,
         lowBatteryAutoRelease: Bool = true,
         lowBatteryThreshold: Int = 20,
-        lastReleaseReason: KeepAwakeReleaseReason? = nil
+        lastReleaseReason: KeepAwakeReleaseReason? = nil,
+        allowLidClose: Bool = false,
+        isLidCloseSleepDisabled: Bool = false,
+        supportsLidClose: Bool = false,
+        lidCloseHelperStatus: LidCloseHelperStatus = .unsupported,
+        lidCloseError: LidCloseSleepError? = nil
     ) {
         self.isActive = isActive
         self.duration = duration
@@ -41,6 +51,11 @@ public struct KeepAwakeStatus: Equatable, Sendable {
         self.lowBatteryAutoRelease = lowBatteryAutoRelease
         self.lowBatteryThreshold = lowBatteryThreshold
         self.lastReleaseReason = lastReleaseReason
+        self.allowLidClose = allowLidClose
+        self.isLidCloseSleepDisabled = isLidCloseSleepDisabled
+        self.supportsLidClose = supportsLidClose
+        self.lidCloseHelperStatus = lidCloseHelperStatus
+        self.lidCloseError = lidCloseError
     }
 }
 
@@ -387,23 +402,31 @@ public final class SwitchManager: @unchecked Sendable {
     private var keepAwakeDeadlineMonotonic: TimeInterval?
     private var lowBatteryAutoRelease: Bool = true
     private var lowBatteryThreshold: Int = 20
+    private var allowLidClose: Bool = false
+    private var isLidCloseSleepDisabled: Bool = false
+    private var lastLidCloseError: LidCloseSleepError?
+    private var keepAwakeSessionGeneration: UInt64 = 0
     private var lastKeepAwakeReleaseReason: KeepAwakeReleaseReason?
     private var expiryWorkItem: DispatchWorkItem?
     private var expiryTimerID: UUID?
     private var _onKeepAwakeStatusChange: (@Sendable (KeepAwakeStatus) -> Void)?
     /// 只保护常亮断言的状态，持有时间极短。
     private let lock = NSRecursiveLock()
+    /// 串行化合盖防休眠 XPC 调用，绝不与 `lock` 嵌套持有。
+    private let lidCloseLock = NSLock()
     /// 串行化 Finder 开关。重启 Finder 最多要等 3 秒，必须与 `lock` 分开：
     /// 否则主线程查询状态（任何开关的点击都会查询）会被这段等待阻塞。
     private let finderLock = NSLock()
     private let darkModeLock = NSLock()
     static let keepAwakePreferenceKey = "keepAwakeEnabled"
     static let keepAwakeAutoReleasePreferenceKey = "keepAwakeAutoReleaseLowBattery"
+    static let keepAwakeAllowLidClosePreferenceKey = "keepAwakeAllowLidClose"
     private let defaults: UserDefaults
     private let finder: any FinderControlling
     private let darkMode: any DarkModeControlling
     private let assertionControl: any KeepAwakeAssertionControlling
     private let powerSourceMonitor: any PowerSourceMonitoring
+    private var lidCloseController: any LidCloseSleepControlling
     private let nowProvider: @Sendable () -> Date
     private let monotonicNowProvider: @Sendable () -> TimeInterval
     private let scheduleExpiryCallback: Bool
@@ -414,6 +437,7 @@ public final class SwitchManager: @unchecked Sendable {
         darkMode: any DarkModeControlling = SystemDarkModeControl(),
         assertionControl: any KeepAwakeAssertionControlling = SystemKeepAwakeAssertionControl(),
         powerSourceMonitor: any PowerSourceMonitoring = SystemPowerSourceMonitor(),
+        lidCloseController: any LidCloseSleepControlling = SystemLidCloseSleepController(),
         now: (@Sendable () -> Date)? = nil,
         monotonicNow: (@Sendable () -> TimeInterval)? = nil,
         scheduleExpiryCallback: Bool = true
@@ -423,6 +447,7 @@ public final class SwitchManager: @unchecked Sendable {
         self.darkMode = darkMode
         self.assertionControl = assertionControl
         self.powerSourceMonitor = powerSourceMonitor
+        self.lidCloseController = lidCloseController
         let resolvedNow = now ?? Date.init
         self.nowProvider = resolvedNow
         // 生产路径使用单调 `systemUptime` 对齐内核 `IOPMAssertion` 超时，免疫 NTP/墙钟跳变；
@@ -436,6 +461,10 @@ public final class SwitchManager: @unchecked Sendable {
         }
         self.scheduleExpiryCallback = scheduleExpiryCallback
         self.lowBatteryAutoRelease = (defaults.object(forKey: Self.keepAwakeAutoReleasePreferenceKey) as? Bool) ?? true
+        self.allowLidClose = (defaults.object(forKey: Self.keepAwakeAllowLidClosePreferenceKey) as? Bool) ?? false
+        self.lidCloseController.onUnexpectedDisconnect = { [weak self] in
+            self?.handleUnexpectedLidCloseDisconnect()
+        }
     }
 
     deinit {
@@ -462,12 +491,17 @@ public final class SwitchManager: @unchecked Sendable {
     }
 
     public func getKeepAwakeStatus() -> KeepAwakeStatus {
-        let syncResult: (expired: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)
+        let syncResult: (expired: Bool, needsRestoreLidClose: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)
         lock.lock()
         syncResult = syncExpiryIfNeededLocked()
         lock.unlock()
+        if syncResult.needsRestoreLidClose {
+            restoreLidCloseSleep()
+        }
         if syncResult.expired {
-            syncResult.callback?(syncResult.status)
+            let finalStatus = snapshotKeepAwakeStatus()
+            syncResult.callback?(finalStatus)
+            return finalStatus
         }
         return syncResult.status
     }
@@ -498,13 +532,24 @@ public final class SwitchManager: @unchecked Sendable {
         if isKeepAwakeActive() {
             return setKeepAwake(false)
         } else {
-            return setKeepAwake(true, duration: .indefinite, lowBatteryAutoRelease: true, lowBatteryThreshold: 20)
+            lock.lock()
+            let currentLowBattery = lowBatteryAutoRelease
+            let currentThreshold = lowBatteryThreshold
+            let currentAllowLidClose = allowLidClose
+            lock.unlock()
+            return setKeepAwake(
+                true,
+                duration: .indefinite,
+                lowBatteryAutoRelease: currentLowBattery,
+                lowBatteryThreshold: currentThreshold,
+                allowLidClose: currentAllowLidClose
+            )
         }
     }
 
     @discardableResult
     public func setKeepAwake(_ enabled: Bool) -> Bool {
-        setKeepAwake(enabled, duration: .indefinite, lowBatteryAutoRelease: true, lowBatteryThreshold: 20)
+        setKeepAwake(enabled, duration: .indefinite, lowBatteryAutoRelease: true, lowBatteryThreshold: 20, allowLidClose: nil)
     }
 
     @discardableResult
@@ -512,14 +557,17 @@ public final class SwitchManager: @unchecked Sendable {
         _ enabled: Bool,
         duration: KeepAwakeDuration,
         lowBatteryAutoRelease: Bool = true,
-        lowBatteryThreshold: Int = 20
+        lowBatteryThreshold: Int = 20,
+        allowLidClose: Bool? = nil
     ) -> Bool {
         setKeepAwakeInternal(
             enabled,
             duration: duration,
             timeoutOverride: nil,
             lowBatteryAutoRelease: lowBatteryAutoRelease,
-            lowBatteryThreshold: lowBatteryThreshold
+            lowBatteryThreshold: lowBatteryThreshold,
+            allowLidClose: allowLidClose,
+            autoRegisterHelper: true
         )
     }
 
@@ -528,14 +576,17 @@ public final class SwitchManager: @unchecked Sendable {
         duration: KeepAwakeDuration,
         timeoutOverride: TimeInterval,
         lowBatteryAutoRelease: Bool = true,
-        lowBatteryThreshold: Int = 20
+        lowBatteryThreshold: Int = 20,
+        allowLidClose: Bool? = nil
     ) -> Bool {
         setKeepAwakeInternal(
             true,
             duration: duration,
             timeoutOverride: timeoutOverride,
             lowBatteryAutoRelease: lowBatteryAutoRelease,
-            lowBatteryThreshold: lowBatteryThreshold
+            lowBatteryThreshold: lowBatteryThreshold,
+            allowLidClose: allowLidClose,
+            autoRegisterHelper: true
         )
     }
 
@@ -545,31 +596,41 @@ public final class SwitchManager: @unchecked Sendable {
         duration: KeepAwakeDuration,
         timeoutOverride: TimeInterval?,
         lowBatteryAutoRelease: Bool,
-        lowBatteryThreshold: Int
+        lowBatteryThreshold: Int,
+        allowLidClose: Bool?,
+        autoRegisterHelper: Bool
     ) -> Bool {
         let clampedThreshold = min(100, max(1, lowBatteryThreshold))
         let notification: (status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)?
         let isActiveResult: Bool
+        var needsRestoreLidClose = false
+        var activateLidCloseGeneration: UInt64?
 
         lock.lock()
+        let resolvedAllowLidClose = allowLidClose ?? self.allowLidClose
+        self.allowLidClose = resolvedAllowLidClose
+        defaults.set(resolvedAllowLidClose, forKey: Self.keepAwakeAllowLidClosePreferenceKey)
+
         if !enabled {
-            cleanupKeepAwakeResourcesLocked()
+            needsRestoreLidClose = cleanupKeepAwakeResourcesLocked()
             keepAwakeDuration = duration
             self.lowBatteryAutoRelease = lowBatteryAutoRelease
             self.lowBatteryThreshold = clampedThreshold
             lastKeepAwakeReleaseReason = .manual
+            lastLidCloseError = nil
             defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
             saveKeepAwake(false)
             notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
             isActiveResult = false
         } else {
-            cleanupKeepAwakeResourcesLocked()
+            needsRestoreLidClose = cleanupKeepAwakeResourcesLocked()
             if lowBatteryAutoRelease,
                isLowBatteryTriggered(powerSourceMonitor.currentPowerState(), threshold: clampedThreshold) {
                 keepAwakeDuration = duration
                 self.lowBatteryAutoRelease = lowBatteryAutoRelease
                 self.lowBatteryThreshold = clampedThreshold
                 lastKeepAwakeReleaseReason = .lowBattery
+                lastLidCloseError = nil
                 defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
                 saveKeepAwake(false)
                 notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
@@ -581,6 +642,8 @@ public final class SwitchManager: @unchecked Sendable {
                     name: "AetherSwitch Keep Awake",
                     timeout: timeout
                 ) {
+                    keepAwakeSessionGeneration &+= 1
+                    let sessionGen = keepAwakeSessionGeneration
                     keepAwakeAssertionID = assertionID
                     keepAwakeDuration = duration
                     keepAwakeDeadlineMonotonic = timeout.map { monotonicNowProvider() + $0 }
@@ -588,6 +651,7 @@ public final class SwitchManager: @unchecked Sendable {
                     self.lowBatteryAutoRelease = lowBatteryAutoRelease
                     self.lowBatteryThreshold = clampedThreshold
                     lastKeepAwakeReleaseReason = nil
+                    lastLidCloseError = nil
                     defaults.set(lowBatteryAutoRelease, forKey: Self.keepAwakeAutoReleasePreferenceKey)
                     saveKeepAwake(duration == .indefinite && timeoutOverride == nil)
 
@@ -598,6 +662,9 @@ public final class SwitchManager: @unchecked Sendable {
                     }
                     if scheduleExpiryCallback, let timeout, timeout > 0 {
                         scheduleExpiryTimerLocked(after: timeout)
+                    }
+                    if resolvedAllowLidClose && lidCloseController.supportsLidClose {
+                        activateLidCloseGeneration = sessionGen
                     }
 
                     notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
@@ -615,14 +682,31 @@ public final class SwitchManager: @unchecked Sendable {
         }
         lock.unlock()
 
+        if let sessionGen = activateLidCloseGeneration {
+            // 若此前已是合盖防休眠状态且本次继续要求开启，先复用/重确认，避免多余闪烁；
+            // 若本次激活失败且先前已处于禁用休眠态，立即兜底恢复，绝不遗留 SleepDisabled=1。
+            applyLidCloseActivation(forGeneration: sessionGen, autoRegisterHelper: autoRegisterHelper)
+            let updated = snapshotKeepAwakeStatus()
+            if needsRestoreLidClose && !updated.isLidCloseSleepDisabled {
+                restoreLidCloseSleep()
+            }
+            notification?.callback?(snapshotKeepAwakeStatus())
+            return isActiveResult
+        }
+
+        if needsRestoreLidClose {
+            restoreLidCloseSleep()
+        }
+
         if let notification {
-            notification.callback?(notification.status)
+            notification.callback?(snapshotKeepAwakeStatus())
         }
         return isActiveResult
     }
 
     public func updateKeepAwakeLowBatteryGuard(_ enabled: Bool, threshold: Int? = nil) {
-        let notification: (status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)?
+        let callback: (@Sendable (KeepAwakeStatus) -> Void)?
+        var needsRestoreLidClose = false
         lock.lock()
         lowBatteryAutoRelease = enabled
         if let threshold {
@@ -633,7 +717,7 @@ public final class SwitchManager: @unchecked Sendable {
         if keepAwakeAssertionID != 0 {
             if enabled {
                 if isLowBatteryTriggered(powerSourceMonitor.currentPowerState(), threshold: lowBatteryThreshold) {
-                    cleanupKeepAwakeResourcesLocked()
+                    needsRestoreLidClose = cleanupKeepAwakeResourcesLocked()
                     lastKeepAwakeReleaseReason = .lowBattery
                     saveKeepAwake(false)
                 } else {
@@ -645,9 +729,103 @@ public final class SwitchManager: @unchecked Sendable {
                 powerSourceMonitor.stopObserving()
             }
         }
-        notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+        callback = _onKeepAwakeStatusChange
         lock.unlock()
-        notification?.callback?(notification!.status)
+
+        if needsRestoreLidClose {
+            restoreLidCloseSleep()
+        }
+        callback?(snapshotKeepAwakeStatus())
+    }
+
+    /// 切换「合盖时保持唤醒」选项；若常亮当前已开启则立即生效或恢复，并在首次开启时自动注册特权助手。
+    @discardableResult
+    public func updateKeepAwakeAllowLidClose(_ enabled: Bool) -> KeepAwakeStatus {
+        let callback: (@Sendable (KeepAwakeStatus) -> Void)?
+        var sessionGenToActivate: UInt64?
+        var shouldRegisterOnly = false
+        var needsRestoreLidClose = false
+
+        lock.lock()
+        allowLidClose = enabled
+        lastLidCloseError = nil
+        defaults.set(enabled, forKey: Self.keepAwakeAllowLidClosePreferenceKey)
+        defaults.synchronize()
+
+        if enabled {
+            if !lidCloseController.supportsLidClose {
+                lastLidCloseError = .unsupported
+            } else if keepAwakeAssertionID != 0 {
+                sessionGenToActivate = keepAwakeSessionGeneration
+            } else {
+                shouldRegisterOnly = true
+            }
+        } else if isLidCloseSleepDisabled {
+            isLidCloseSleepDisabled = false
+            needsRestoreLidClose = true
+        }
+        callback = _onKeepAwakeStatusChange
+        lock.unlock()
+
+        if let sessionGenToActivate {
+            applyLidCloseActivation(forGeneration: sessionGenToActivate, autoRegisterHelper: true)
+        } else if shouldRegisterOnly {
+            let status = lidCloseController.helperStatus
+            if status == .notRegistered {
+                switch lidCloseController.registerHelper() {
+                case .success(let registeredStatus):
+                    lock.lock()
+                    lastLidCloseError = (registeredStatus == .requiresApproval) ? .requiresApproval : nil
+                    lock.unlock()
+                case .failure(let error):
+                    lock.lock()
+                    lastLidCloseError = error
+                    lock.unlock()
+                }
+            } else if status == .requiresApproval {
+                lock.lock()
+                lastLidCloseError = .requiresApproval
+                lock.unlock()
+            }
+        } else if needsRestoreLidClose {
+            restoreLidCloseSleep()
+        }
+
+        let snapshot = snapshotKeepAwakeStatus()
+        callback?(snapshot)
+        return snapshot
+    }
+
+    /// 应用回到前台或弹窗打开时刷新特权助手授权状态；若用户刚在系统设置批准且常亮+合盖已开启，则自动激活。
+    @discardableResult
+    public func refreshLidCloseHelperStatus() -> KeepAwakeStatus {
+        let callback: (@Sendable (KeepAwakeStatus) -> Void)?
+        var sessionGenToActivate: UInt64?
+
+        lock.lock()
+        let currentHelperStatus = lidCloseController.helperStatus
+        if currentHelperStatus == .enabled {
+            if lastLidCloseError == .requiresApproval {
+                lastLidCloseError = nil
+            }
+            if keepAwakeAssertionID != 0 && allowLidClose && !isLidCloseSleepDisabled {
+                sessionGenToActivate = keepAwakeSessionGeneration
+            }
+        }
+        callback = _onKeepAwakeStatusChange
+        lock.unlock()
+
+        if let sessionGenToActivate {
+            applyLidCloseActivation(forGeneration: sessionGenToActivate, autoRegisterHelper: false)
+        }
+
+        let snapshot = snapshotKeepAwakeStatus()
+        callback?(snapshot)
+        return snapshot
+    }
+
+    public func openLidCloseHelperApprovalSettings() {
+        lidCloseController.openApprovalSettings()
     }
 
     /// Recreate the process-owned assertion at launch. Releasing it on exit must
@@ -665,13 +843,102 @@ public final class SwitchManager: @unchecked Sendable {
         }
         let persistedLowBattery = (defaults.object(forKey: Self.keepAwakeAutoReleasePreferenceKey) as? Bool) ?? true
         let persistedThreshold = lowBatteryThreshold
+        let persistedAllowLidClose = (defaults.object(forKey: Self.keepAwakeAllowLidClosePreferenceKey) as? Bool) ?? false
         lock.unlock()
-        return setKeepAwake(
+        // 启动恢复不主动触发首次注册提示，仅在助手已批准时无缝恢复合盖防休眠。
+        return setKeepAwakeInternal(
             true,
             duration: .indefinite,
+            timeoutOverride: nil,
             lowBatteryAutoRelease: persistedLowBattery,
-            lowBatteryThreshold: persistedThreshold
+            lowBatteryThreshold: persistedThreshold,
+            allowLidClose: persistedAllowLidClose,
+            autoRegisterHelper: false
         )
+    }
+
+    private func applyLidCloseActivation(forGeneration generation: UInt64, autoRegisterHelper: Bool) {
+        lidCloseLock.lock()
+        defer { lidCloseLock.unlock() }
+
+        var helperStatus = lidCloseController.helperStatus
+        if helperStatus == .notRegistered && autoRegisterHelper {
+            switch lidCloseController.registerHelper() {
+            case .success(let updated):
+                helperStatus = updated
+            case .failure(let error):
+                lock.lock()
+                if keepAwakeSessionGeneration == generation {
+                    isLidCloseSleepDisabled = false
+                    lastLidCloseError = error
+                }
+                lock.unlock()
+                return
+            }
+        }
+
+        guard helperStatus == .enabled else {
+            let error: LidCloseSleepError
+            switch helperStatus {
+            case .unsupported: error = .unsupported
+            case .unavailable: error = .unavailable
+            case .notRegistered, .requiresApproval: error = .requiresApproval
+            case .enabled: error = .requiresApproval
+            }
+            lock.lock()
+            if keepAwakeSessionGeneration == generation {
+                isLidCloseSleepDisabled = false
+                lastLidCloseError = error
+            }
+            lock.unlock()
+            return
+        }
+
+        let result = lidCloseController.setSleepDisabled(true)
+        switch result {
+        case .success:
+            var staleSession = false
+            lock.lock()
+            if keepAwakeSessionGeneration == generation && keepAwakeAssertionID != 0 && allowLidClose {
+                isLidCloseSleepDisabled = true
+                lastLidCloseError = nil
+            } else {
+                staleSession = true
+            }
+            lock.unlock()
+            if staleSession {
+                _ = lidCloseController.setSleepDisabled(false)
+            }
+        case .failure(let error):
+            lock.lock()
+            if keepAwakeSessionGeneration == generation {
+                isLidCloseSleepDisabled = false
+                lastLidCloseError = error
+            }
+            lock.unlock()
+        }
+    }
+
+    private func restoreLidCloseSleep() {
+        lidCloseLock.lock()
+        defer { lidCloseLock.unlock() }
+        _ = lidCloseController.setSleepDisabled(false)
+    }
+
+    private func handleUnexpectedLidCloseDisconnect() {
+        let callback: (@Sendable (KeepAwakeStatus) -> Void)?
+        let shouldNotify: Bool
+        lock.lock()
+        shouldNotify = isLidCloseSleepDisabled
+        isLidCloseSleepDisabled = false
+        if shouldNotify {
+            lastLidCloseError = .connectionFailed("Helper disconnected")
+        }
+        callback = _onKeepAwakeStatusChange
+        lock.unlock()
+        if shouldNotify {
+            callback?(snapshotKeepAwakeStatus())
+        }
     }
 
     private func isLowBatteryTriggered(_ powerState: PowerSourceState, threshold: Int) -> Bool {
@@ -679,22 +946,28 @@ public final class SwitchManager: @unchecked Sendable {
     }
 
     private func handlePowerSourceChange(_ powerState: PowerSourceState) {
-        let notification: (status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)?
+        let callback: (@Sendable (KeepAwakeStatus) -> Void)?
+        var triggered = false
+        var needsRestoreLidClose = false
         lock.lock()
         if keepAwakeAssertionID != 0,
            lowBatteryAutoRelease,
            isLowBatteryTriggered(powerState, threshold: lowBatteryThreshold) {
-            cleanupKeepAwakeResourcesLocked()
+            needsRestoreLidClose = cleanupKeepAwakeResourcesLocked()
             lastKeepAwakeReleaseReason = .lowBattery
             saveKeepAwake(false)
-            notification = (snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+            triggered = true
+            callback = _onKeepAwakeStatusChange
         } else {
-            notification = nil
+            callback = nil
         }
         lock.unlock()
 
-        if let notification {
-            notification.callback?(notification.status)
+        if needsRestoreLidClose {
+            restoreLidCloseSleep()
+        }
+        if triggered {
+            callback?(snapshotKeepAwakeStatus())
         }
     }
 
@@ -712,7 +985,7 @@ public final class SwitchManager: @unchecked Sendable {
     }
 
     private func handleExpiryTimerFired(timerID: UUID) {
-        let syncResult: (expired: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)
+        let syncResult: (expired: Bool, needsRestoreLidClose: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?)
         lock.lock()
         guard expiryTimerID == timerID else {
             lock.unlock()
@@ -722,20 +995,23 @@ public final class SwitchManager: @unchecked Sendable {
         expiryWorkItem = nil
         syncResult = syncExpiryIfNeededLocked(rescheduleIfEarly: true)
         lock.unlock()
+        if syncResult.needsRestoreLidClose {
+            restoreLidCloseSleep()
+        }
         if syncResult.expired {
-            syncResult.callback?(syncResult.status)
+            syncResult.callback?(snapshotKeepAwakeStatus())
         }
     }
 
-    private func syncExpiryIfNeededLocked(rescheduleIfEarly: Bool = false) -> (expired: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?) {
+    private func syncExpiryIfNeededLocked(rescheduleIfEarly: Bool = false) -> (expired: Bool, needsRestoreLidClose: Bool, status: KeepAwakeStatus, callback: (@Sendable (KeepAwakeStatus) -> Void)?) {
         if keepAwakeAssertionID != 0,
            let deadline = keepAwakeDeadlineMonotonic {
             let remaining = deadline - monotonicNowProvider()
             if remaining <= 0 {
-                cleanupKeepAwakeResourcesLocked()
+                let needsRestore = cleanupKeepAwakeResourcesLocked()
                 lastKeepAwakeReleaseReason = .timeout
                 saveKeepAwake(false)
-                return (true, snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
+                return (true, needsRestore, snapshotKeepAwakeStatusLocked(), _onKeepAwakeStatusChange)
             } else {
                 keepAwakeExpiresAt = nowProvider().addingTimeInterval(remaining)
                 if rescheduleIfEarly && scheduleExpiryCallback && expiryWorkItem == nil {
@@ -743,7 +1019,13 @@ public final class SwitchManager: @unchecked Sendable {
                 }
             }
         }
-        return (false, snapshotKeepAwakeStatusLocked(), nil)
+        return (false, false, snapshotKeepAwakeStatusLocked(), nil)
+    }
+
+    private func snapshotKeepAwakeStatus() -> KeepAwakeStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshotKeepAwakeStatusLocked()
     }
 
     private func snapshotKeepAwakeStatusLocked() -> KeepAwakeStatus {
@@ -753,11 +1035,18 @@ public final class SwitchManager: @unchecked Sendable {
             expiresAt: keepAwakeExpiresAt,
             lowBatteryAutoRelease: lowBatteryAutoRelease,
             lowBatteryThreshold: lowBatteryThreshold,
-            lastReleaseReason: lastKeepAwakeReleaseReason
+            lastReleaseReason: lastKeepAwakeReleaseReason,
+            allowLidClose: allowLidClose,
+            isLidCloseSleepDisabled: isLidCloseSleepDisabled,
+            supportsLidClose: lidCloseController.supportsLidClose,
+            lidCloseHelperStatus: lidCloseController.helperStatus,
+            lidCloseError: lastLidCloseError
         )
     }
 
-    private func cleanupKeepAwakeResourcesLocked() {
+    @discardableResult
+    private func cleanupKeepAwakeResourcesLocked() -> Bool {
+        keepAwakeSessionGeneration &+= 1
         expiryWorkItem?.cancel()
         expiryWorkItem = nil
         expiryTimerID = nil
@@ -766,8 +1055,11 @@ public final class SwitchManager: @unchecked Sendable {
             assertionControl.releaseAssertion(keepAwakeAssertionID)
             keepAwakeAssertionID = 0
         }
+        let hadLidClose = isLidCloseSleepDisabled
+        isLidCloseSleepDisabled = false
         keepAwakeExpiresAt = nil
         keepAwakeDeadlineMonotonic = nil
+        return hadLidClose
     }
 
     private func saveKeepAwake(_ enabled: Bool) {
@@ -778,8 +1070,11 @@ public final class SwitchManager: @unchecked Sendable {
 
     public func releaseKeepAwake() {
         lock.lock()
-        cleanupKeepAwakeResourcesLocked()
+        let needsRestore = cleanupKeepAwakeResourcesLocked()
         lock.unlock()
+        if needsRestore {
+            restoreLidCloseSleep()
+        }
     }
 
     // MARK: - 2. 隐藏桌面 (Hide Desktop Icons)

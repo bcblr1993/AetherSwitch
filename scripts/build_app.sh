@@ -77,6 +77,35 @@ mkdir -p "$OUTPUT_DIR/${APP_NAME}.app/Contents/Resources"
 BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
 cp "$BIN_DIR/ControlLite" "$OUTPUT_DIR/${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
 
+# 嵌入原生 SMAppService.daemon 特权合盖唤醒助手及 LaunchDaemon 清单
+HELPER_NAME="AetherSwitchPowerHelper"
+HELPER_LABEL="${BUNDLE_ID}.powerhelper"
+mkdir -p "$OUTPUT_DIR/${APP_NAME}.app/Contents/Library/HelperTools"
+mkdir -p "$OUTPUT_DIR/${APP_NAME}.app/Contents/Library/LaunchDaemons"
+cp "$BIN_DIR/${HELPER_NAME}" "$OUTPUT_DIR/${APP_NAME}.app/Contents/Library/HelperTools/${HELPER_NAME}"
+cat <<EOF > "$OUTPUT_DIR/${APP_NAME}.app/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${HELPER_LABEL}</string>
+    <key>BundleProgram</key>
+    <string>Contents/Library/HelperTools/${HELPER_NAME}</string>
+    <key>MachServices</key>
+    <dict>
+        <key>${HELPER_LABEL}</key>
+        <true/>
+    </dict>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>${BUNDLE_ID}</string>
+    </array>
+</dict>
+</plist>
+EOF
+plutil -lint "$OUTPUT_DIR/${APP_NAME}.app/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist" >/dev/null
+
 # 嵌入 Sparkle.framework（可执行文件的 rpath 指向 Contents/Frameworks）与许可证
 SPARKLE_FRAMEWORK="$SPARKLE_DIR/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
 test -d "$SPARKLE_FRAMEWORK" || { echo "Sparkle.framework not found: $SPARKLE_FRAMEWORK (run swift package resolve)"; exit 1; }
@@ -175,6 +204,8 @@ while IFS= read -r swift_file; do
 done < <(find "$PROJECT_DIR/Sources/ControlLite" -name '*.swift' ! -name 'AetherSwitchIntents.swift' | sort)
 xcrun swift-frontend -typecheck -swift-version 6 -target arm64-apple-macos14.0 -sdk "$APPINTENTS_SDK_ROOT" \
     -module-name ControlLite \
+    -I "$BIN_DIR" \
+    -I "$BIN_DIR/Modules" \
     -F "$SPARKLE_DIR/Sparkle.xcframework/macos-arm64_x86_64" \
     -const-gather-protocols-list "$APPINTENTS_TMP/protocols.json" \
     -emit-const-values-path "$APPINTENTS_TMP/AetherSwitchIntents.swiftconstvalues" \
@@ -204,6 +235,7 @@ for COMPONENT in XPCServices/Installer.xpc XPCServices/Downloader.xpc Autoupdate
     codesign --force --timestamp --options runtime --sign "$CERT_NAME" "$SPARKLE_EMBEDDED/Versions/B/$COMPONENT"
 done
 codesign --force --timestamp --options runtime --sign "$CERT_NAME" "$SPARKLE_EMBEDDED"
+codesign --force --timestamp --options runtime --identifier "${HELPER_LABEL}" --sign "$CERT_NAME" "$OUTPUT_DIR/${APP_NAME}.app/Contents/Library/HelperTools/${HELPER_NAME}"
 codesign --force --timestamp --options runtime --entitlements "$PROJECT_DIR/Resources/AetherSwitch.entitlements" --sign "$CERT_NAME" "$OUTPUT_DIR/${APP_NAME}.app"
 
 codesign --verify --deep --strict --verbose=2 "$OUTPUT_DIR/${APP_NAME}.app"
@@ -242,6 +274,11 @@ print(f"Metadata.appintents verified: actions={sorted(actions)}, enums={sorted(e
 PY
 test -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework/Versions/B/Resources/zh_CN.lproj" || { echo "Sparkle.framework has no zh_CN localization"; exit 1; }
 test -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" || { echo "Sparkle.framework is not embedded"; exit 1; }
+HELPER_BIN="$APP_BUNDLE/Contents/Library/HelperTools/${HELPER_NAME}"
+HELPER_PLIST="$APP_BUNDLE/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist"
+test -x "$HELPER_BIN" || { echo "Power helper binary is missing: $HELPER_BIN"; exit 1; }
+plutil -lint "$HELPER_PLIST" >/dev/null || { echo "Power helper LaunchDaemon plist is invalid: $HELPER_PLIST"; exit 1; }
+codesign -dv "$HELPER_BIN" 2>&1 | grep -Fq "Identifier=${HELPER_LABEL}" || { echo "Power helper binary identifier mismatch"; exit 1; }
 otool -l "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | grep -q "@executable_path/../Frameworks" || { echo "Executable has no rpath to Contents/Frameworks"; exit 1; }
 KEYCHAIN_PUBLIC_KEY="$("$SPARKLE_DIR/bin/generate_keys" --account AetherSwitch -p 2>/dev/null || true)"
 [ "$KEYCHAIN_PUBLIC_KEY" = "$SPARKLE_PUBLIC_ED_KEY" ] || { echo "SUPublicEDKey does not match the AetherSwitch signing key in the keychain"; exit 1; }

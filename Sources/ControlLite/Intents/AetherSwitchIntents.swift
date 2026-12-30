@@ -6,6 +6,7 @@ import os
 /// 单测可通过 `withOverride(_:operation:)` 或 `execute(using:)` 注入离线桩，避免真实 Finder 重启或电源断言。
 public struct AetherSwitchIntentEnvironment: Sendable {
     public var setKeepAwake: @Sendable (_ enabled: Bool, _ duration: KeepAwakeDuration, _ lowBatteryAutoRelease: Bool) -> KeepAwakeStatus
+    public var setKeepAwakeWithLidClose: (@Sendable (_ enabled: Bool, _ duration: KeepAwakeDuration, _ lowBatteryAutoRelease: Bool, _ allowLidClose: Bool) -> KeepAwakeStatus)?
     public var isKeepAwakeActive: @Sendable () -> Bool
     public var isDesktopHidden: @Sendable () -> Bool
     public var setDesktopHidden: @Sendable (_ hidden: Bool) -> Bool
@@ -14,6 +15,7 @@ public struct AetherSwitchIntentEnvironment: Sendable {
 
     public init(
         setKeepAwake: @escaping @Sendable (_ enabled: Bool, _ duration: KeepAwakeDuration, _ lowBatteryAutoRelease: Bool) -> KeepAwakeStatus,
+        setKeepAwakeWithLidClose: (@Sendable (_ enabled: Bool, _ duration: KeepAwakeDuration, _ lowBatteryAutoRelease: Bool, _ allowLidClose: Bool) -> KeepAwakeStatus)? = nil,
         isKeepAwakeActive: @escaping @Sendable () -> Bool,
         isDesktopHidden: @escaping @Sendable () -> Bool,
         setDesktopHidden: @escaping @Sendable (_ hidden: Bool) -> Bool,
@@ -21,6 +23,7 @@ public struct AetherSwitchIntentEnvironment: Sendable {
         onStateChanged: (@Sendable @MainActor () -> Void)? = nil
     ) {
         self.setKeepAwake = setKeepAwake
+        self.setKeepAwakeWithLidClose = setKeepAwakeWithLidClose
         self.isKeepAwakeActive = isKeepAwakeActive
         self.isDesktopHidden = isDesktopHidden
         self.setDesktopHidden = setDesktopHidden
@@ -39,6 +42,15 @@ public struct AetherSwitchIntentEnvironment: Sendable {
                     enabled,
                     duration: duration,
                     lowBatteryAutoRelease: lowBatteryAutoRelease
+                )
+                return switchManager.getKeepAwakeStatus()
+            },
+            setKeepAwakeWithLidClose: { enabled, duration, lowBatteryAutoRelease, allowLidClose in
+                _ = switchManager.setKeepAwake(
+                    enabled,
+                    duration: duration,
+                    lowBatteryAutoRelease: lowBatteryAutoRelease,
+                    allowLidClose: allowLidClose
                 )
                 return switchManager.getKeepAwakeStatus()
             },
@@ -144,20 +156,33 @@ public struct EnableKeepAwakeIntent: AppIntent, Sendable {
     @Parameter(title: "Low-Battery Auto-Release", default: true)
     public var lowBatteryAutoRelease: Bool
 
+    @Parameter(title: "Keep Awake When Lid Closed", default: false)
+    public var allowLidClose: Bool
+
     public init() {}
 
     public init(
         duration: KeepAwakeDurationAppEnum = .indefinite,
-        lowBatteryAutoRelease: Bool = true
+        lowBatteryAutoRelease: Bool = true,
+        allowLidClose: Bool = false
     ) {
         self.duration = duration
         self.lowBatteryAutoRelease = lowBatteryAutoRelease
+        self.allowLidClose = allowLidClose
     }
 
     public func execute(using environment: AetherSwitchIntentEnvironment) -> String {
-        let status = environment.setKeepAwake(true, duration.coreDuration, lowBatteryAutoRelease)
+        let status: KeepAwakeStatus
+        if let withLidClose = environment.setKeepAwakeWithLidClose {
+            status = withLidClose(true, duration.coreDuration, lowBatteryAutoRelease, allowLidClose)
+        } else {
+            status = environment.setKeepAwake(true, duration.coreDuration, lowBatteryAutoRelease)
+        }
         if status.isActive {
             let guardText = L10n.string(status.lowBatteryAutoRelease ? "intent.keep_awake.guard_on" : "intent.keep_awake.guard_off")
+            if status.isLidCloseSleepDisabled {
+                return L10n.format("intent.keep_awake.success_lid_format", duration.summaryLabel, guardText)
+            }
             return L10n.format("intent.keep_awake.success_format", duration.summaryLabel, guardText)
         }
         return L10n.string("intent.keep_awake.failed")

@@ -163,13 +163,23 @@
 "keep_awake.duration.1h" = "1 Hour";
 "keep_awake.duration.2h" = "2 Hours";
 "keep_awake.auto_release_low_battery" = "Auto-release on low battery (≤ 20%)";
+"keep_awake.allow_lid_close" = "Keep awake when lid is closed";
+"keep_awake.open_helper_settings" = "Approve Lid-Close Helper in Settings…";
+"keep_awake.open_helper_settings_button" = "Open Login Items to Approve Helper";
 "keep_awake.options_button_label" = "Keep Awake Options";
 "keep_awake.active_remaining_format" = "Active · %@ left";
+"keep_awake.active_lid" = "Awake · Lid-closed active";
+"keep_awake.active_lid_remaining_format" = "Awake+Lid · %@ left";
+"keep_awake.active_lid_pending_approval" = "Awake · Approve lid helper";
 "keep_awake.released_low_battery_format" = "Auto-released at ≤ %d%% battery";
 "keep_awake.released_timeout" = "Timer ended · Released";
 
 "error.keep_awake_restore" = "Unable to restore Keep Awake. Please turn it on again.";
 "error.keep_awake_toggle" = "Unable to update Keep Awake. Please try again.";
+"error.lid_close_unsupported" = "This Mac does not support lid-closed sleep prevention.";
+"error.lid_close_unavailable" = "Install and launch the full AetherSwitch app bundle to use lid-closed wake.";
+"error.lid_close_requires_approval" = "Allow the AetherSwitch lid-close helper in System Settings > General > Login Items & Extensions.";
+"error.lid_close_failed" = "Unable to enable lid-closed wake; display Keep Awake remains active.";
 "error.finder_toggle" = "Unable to update Finder settings. Please try again.";
 "error.dark_mode_toggle" = "Unable to switch appearance. Allow AetherSwitch to control System Events in System Settings > Privacy & Security.";
 
@@ -358,6 +368,7 @@
 "intent.keep_awake.guard_on" = "Low-battery auto-release enabled";
 "intent.keep_awake.guard_off" = "Low-battery auto-release disabled";
 "intent.keep_awake.success_format" = "Keep Awake enabled (%@, %@)";
+"intent.keep_awake.success_lid_format" = "Keep Awake with lid-closed wake enabled (%@, %@)";
 "intent.keep_awake.failed" = "Failed to enable Keep Awake";
 "intent.presentation.enabled" = "Presentation mode enabled (desktop hidden and Keep Awake active)";
 "intent.presentation.partial_format" = "Presentation mode partially active (Hide Desktop: %@, Keep Awake: %@)";
@@ -372,6 +383,7 @@
 "Prevent display sleep with optional duration and low-battery auto-release." = "Prevent display sleep with optional duration and low-battery auto-release.";
 "Duration" = "Duration";
 "Low-Battery Auto-Release" = "Low-Battery Auto-Release";
+"Keep Awake When Lid Closed" = "Keep Awake When Lid Closed";
 "Keep Awake Duration" = "Keep Awake Duration";
 "Indefinitely" = "Indefinitely";
 "30 Minutes" = "30 Minutes";
